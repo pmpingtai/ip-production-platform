@@ -9,7 +9,7 @@ import { buildMine, buildTeam, filterLabel, filterTasks, makeRoleMap, normalizeP
 // 角色依專案設定（Notion 帳號管理的「🧩 專案角色」）：一人可以在多個專案兼多個角色
 const CONFIG = {
   liffId: '2012148035-ayugMk2W',
-  apiUrl: 'https://hook.us2.make.com/6sasec528b8qabquet4dfc49my9opq2y',
+  apiUrl: 'https://hook2.gemhorn.com/api',
 };
 const IN_LIFF_HOST = location.hostname.endsWith('github.io');
 

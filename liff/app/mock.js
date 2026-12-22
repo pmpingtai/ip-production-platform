@@ -15,13 +15,17 @@
   const sel = (s) => (s ? { name: s } : null);
   const plain = (id) => String(id).replace(/-/g, '');
   const { projects, columns, rows } = window.MOCK_DATA;
+  // 審核職掌輪流套用，讓 or、and 都看得到；每第五項的執行職掌多一個「or 導演」
+  const REVIEW = [['製片人'], ['導演'], ['導演', 'and', '製片人'], ['藝術總監', 'or', '導演'], ['監製']];
+  const multi = (a) => a.map((n) => ({ name: n }));
   const tasks = rows.map((row, i) => {
     const t = Object.fromEntries(columns.map((c, j) => [c, row[j]]));
     const [status, offset, version] = PATTERN[i % PATTERN.length];
+    const ex = i % 5 === 4 && t.executor !== '導演' ? [t.executor, 'or', '導演'] : [t.executor];
     return {
       id: `mock-task-${i + 1}`,
       properties_value: {
-        任務名稱: rt(t.name), 序號: t.seq, 階段: sel(t.stage), 工作流程: sel(t.workflow), 執行職掌: sel(t.executor),
+        任務名稱: rt(t.name), 序號: t.seq, 階段: sel(t.stage), 工作流程: sel(t.workflow), 執行職掌: multi(ex), 審核職掌: multi(REVIEW[i % REVIEW.length]),
         狀態: sel(status), 預計交付日: { start: addDays(today, offset) }, 版本號: sel(version), 所屬專案: [{ id: t.projectId }],
       },
     };
@@ -33,22 +37,16 @@
   projectRecords.push({ id: PC_ID, properties_value: { 名稱: rt('示範新專案 C'), 標籤: [{ name: '進行中' }] } });
   const PA = plain(projects[0].id), PB = plain(projects[1].id);
 
-  // 角色對應（同 roles.json）：頁面載入時已讀過，這裡再讀一次給模擬後端用
-  let roleOf = () => '';
-  const ready = fetch('roles.json').then((r) => r.json()).then((cfg) => {
-    const m = new Map();
-    for (const [role, names] of Object.entries(cfg.aliases)) for (const n of names) m.set(n, role);
-    roleOf = (x) => m.get(x) || '';
-    CREATORS = cfg.creators;
-  });
-  let CREATORS = [];
+  // 角色規則（同 roles.json）：頁面載入時已讀過，這裡再讀一次給模擬後端用
+  let RC = { see_all: [], app_approvers: [], admin_only: [], push_setters: [] };
+  const ready = fetch('roles.json').then((r) => r.json()).then((cfg) => { RC = cfg; });
 
-  // 我的專案角色：狀態:專案:角色
-  const ALL = ['製片人', '副製片', '導演', '編劇', '藝術總監', '動畫總監', '聲音總監'];
+  // 我的專案角色：狀態:專案:角色（?as= 裡 admin、guest、pending、rejected 以外的字都當角色）
+  const SPECIAL = ['admin', 'guest', 'pending', 'rejected'];
   const tokens = as.split('+').map((x) => x.split('@'));
-  const asRoles = tokens.filter(([r]) => ALL.includes(r)).map(([r]) => r);
+  const asRoles = tokens.filter(([r]) => !SPECIAL.includes(r)).map(([r]) => r);
   const admin = tokens.some(([r]) => r === 'admin');
-  let assign = tokens.filter(([r]) => ALL.includes(r)).map(([r, p]) => ({ status: '已核准', pid: p === 'B' ? PB : PA, role: r }));
+  let assign = tokens.filter(([r]) => !SPECIAL.includes(r)).map(([r, p]) => ({ status: '已核准', pid: p === 'B' ? PB : PA, role: r }));
   if (as === 'pending') assign = [{ status: '審核中', pid: PA, role: '藝術總監' }];
   if (as === 'rejected') assign = [{ status: '已退回', pid: PA, role: '編劇' }];
   let name = admin ? '示範平台管理者' : asRoles.length ? `示範${asRoles.join('')}` : as === 'pending' ? '王小美' : as === 'rejected' ? '李大同' : '';
@@ -63,7 +61,7 @@
 
   let apps = [
     { name: '陳小雲', role: '聲音總監', note: '主題曲與配樂', time: `${today}T09:20:00+08:00` },
-    { name: '林志明', role: '動畫總監', note: '', time: `${addDays(today, -1)}T18:05:00+08:00` },
+    { name: '林志明', role: '角色設計師', note: '', time: `${addDays(today, -1)}T18:05:00+08:00` },
     { name: '張大華', role: '製片人', note: '想擔任新專案的製片人', time: `${addDays(today, -1)}T10:00:00+08:00` },
   ].map((a, i) => ({
     id: `app-${i + 1}`, created_time: a.time,
@@ -73,15 +71,23 @@
     },
   }));
 
-  const MANAGERS = ['製片人', '副製片', '導演'];
+  // 和正式後端相同的規則：執行職掌任一位；審核職掌有 and 就全部都要核准
+  const names = (v) => (v || []).map((x) => x.name).filter(Boolean);
   const taskInfo = (t) => {
     const p = t.properties_value;
     const pid = plain(p.所屬專案?.[0]?.id || '');
-    const role = roleOf(p.執行職掌?.name);
-    const reviewer = CREATORS.includes(role) ? '導演' : '製片人';
+    const ex = names(p.執行職掌).filter((n) => n !== 'or' && n !== 'and');
+    const rvAll = names(p.審核職掌).includes('and');
+    const rv = names(p.審核職掌).filter((n) => n !== 'or' && n !== 'and');
     const my = mine(pid);
-    return { role, reviewer, own: my.includes(role), canReview: my.includes(reviewer), mgr: admin || my.some((r) => MANAGERS.includes(r)) };
+    const myExec = ex.filter((r) => my.includes(r));
+    const myRev = rv.filter((r) => my.includes(r));
+    const done = p.狀態?.name === '待審核' && rvAll ? (approvals[t.id] || []) : [];
+    return { role: (myExec.length ? myExec : ex).join('、'), myExec, myRev, rv, rvAll, done,
+      reviewer: rv.join(rvAll ? ' 和 ' : ' 或 '), own: myExec.length > 0, canReview: myRev.some((r) => !done.includes(r)),
+      rev: myRev.length > 0, mgr: admin || my.some((r) => RC.see_all.includes(r)) };
   };
+  const approvals = {};
 
   window.MOCK_API = {
     label: as.includes('+') || admin || asRoles.length ? as.replace(/\+/g, '＋') : { guest: '訪客', pending: '審核中', rejected: '未通過' }[as] || as,
@@ -97,8 +103,8 @@
     },
     async tasks() {
       await ready; await wait(300);
-      // 和正式後端相同：製片人、副製片、導演拿到該專案全部任務；其他角色只拿到自己職掌的任務
-      const visible = tasks.filter((t) => { const i = taskInfo(t); return i.own || i.mgr; });
+      // 和正式後端相同：監製、製片人、製片經理、導演拿到該專案全部任務；其他人拿到自己執行的和要自己審核的任務
+      const visible = tasks.filter((t) => { const i = taskInfo(t); return i.own || i.mgr || i.rev; });
       return { ok: true, tasks: visible, projects: projectRecords };
     },
     // 專案雲端資料夾：示範專案 A 的七個分類（「法律相關文件」故意沒填連結，看沒有連結時的樣子）
@@ -158,8 +164,9 @@
       await ready; await wait(300);
       const t = find(id);
       const i = taskInfo(t);
-      if (!i.own && !i.mgr && !i.canReview) throw err('forbidden');
+      if (!i.own && !i.mgr && !i.rev) throw err('forbidden');
       return { ok: true, id, own: i.own ? 'yes' : 'no', canReview: i.canReview ? 'yes' : 'no', reviewer: i.reviewer, role: i.role,
+        reviewers: i.rv, mode: i.rvAll ? 'and' : 'or', approved: i.done, myReview: i.myRev,
         task: t.properties_value, logs: (logs[id] || []).slice().reverse() };
     },
     async save(f) {
@@ -175,19 +182,25 @@
       }
       Object.assign(p, { 狀態: sel(f.status), 版本號: sel(version), 交付雲端連結: f.link, ...(f.note ? { 執行者留言: rt(f.note) } : {}) });
       if (fileUrl) p.交付檔案上傳 = [{ name: `${p.序號 || 'task'}.${f.ext}`, url: fileUrl }];
-      if (f.status === '待審核') Object.assign(p, { 提交人: rt(name), 提交時間: { start: new Date().toISOString() } });
-      log(f.id, f.status === '待審核' ? '送審' : '改狀態', f.status, version, f.note, f.link, fileUrl, taskInfo(t).role);
+      if (f.status === '待審核') { Object.assign(p, { 提交人: rt(name), 提交時間: { start: new Date().toISOString() } }); approvals[t.id] = []; }
+      log(f.id, f.status === '待審核' ? '送審' : '改狀態', f.status, version, f.note, f.link, fileUrl, taskInfo(t).myExec.join('、'));
       return { ok: true };
     },
     async review(id, decision, comment) {
       await wait(500);
       const t = find(id), p = t.properties_value, i = taskInfo(t);
-      if (!i.canReview) throw err('forbidden');
+      if (!i.rev) throw err('forbidden');
       if (p.狀態?.name !== '待審核') throw err('bad_target');
-      const status = decision === 'approve' ? '已核准' : '退回修改';
-      Object.assign(p, { 狀態: sel(status), 審核意見: rt(comment), 審核身分: sel(i.reviewer), 審核人: rt(name), 審核日期: { start: new Date().toISOString() } });
-      log(id, decision === 'approve' ? '核准' : '退回', status, p.版本號?.name, comment, '', '', i.reviewer);
-      return { ok: true };
+      const approve = decision === 'approve';
+      const acting = i.rvAll && approve ? i.myRev.filter((r) => !i.done.includes(r)) : i.myRev;
+      if (!acting.length) throw err('already');
+      const done = [...i.done, ...acting];
+      const waiting = i.rvAll ? i.rv.filter((r) => !done.includes(r)) : [];
+      const status = !approve ? '退回修改' : waiting.length ? '待審核' : '已核准';
+      approvals[t.id] = status === '待審核' ? done : [];
+      if (status !== '待審核') Object.assign(p, { 狀態: sel(status), 審核意見: rt(comment), 審核身分: sel(acting.join('、')), 審核人: rt(name), 審核日期: { start: new Date().toISOString() } });
+      log(id, approve ? '核准' : '退回', status, p.版本號?.name, comment, '', '', acting.join('、'));
+      return { ok: true, result: status, waiting };
     },
   };
 

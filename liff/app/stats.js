@@ -9,16 +9,30 @@ const text = (v) =>
   Array.isArray(v) ? v.map((x) => x.plain_text ?? x.text?.content ?? x.name ?? '').join('') : v?.name ?? (typeof v === 'string' ? v : '');
 const plainId = (id) => String(id || '').replaceAll('-', '');
 
-export function normalizeTask(record) {
+// 職掌欄位（多選）→ { roles, all }：or、and 是連接詞；有 and 表示全部都要（只用在審核職掌）
+export function splitRoles(v, canon = (x) => x) {
+  const raw = Array.isArray(v) ? v.map((x) => x?.name ?? x) : v?.name ? [v.name] : String(v || '').split(/[、,，\s]+/);
+  const tokens = raw.map((s) => String(s || '').trim()).filter(Boolean);
+  const all = tokens.some((s) => s.toLowerCase() === 'and');
+  const roles = [...new Set(tokens.filter((s) => !['and', 'or'].includes(s.toLowerCase())).map(canon))];
+  return { roles, all };
+}
+
+export function normalizeTask(record, canon) {
   const p = record.properties_value || {};
   const rel = p['所屬專案'];
+  const executors = splitRoles(p['執行職掌'], canon).roles;
+  const rv = splitRoles(p['審核職掌'], canon);
   return {
     id: plainId(record.id),
     seq: typeof p['序號'] === 'number' ? p['序號'] : null,
     name: text(p['任務名稱']) || '（未命名任務）',
     stage: text(p['階段']) || null,
     workflow: text(p['工作流程']) || null,
-    executor: text(p['執行職掌']) || null,
+    executors,
+    executor: executors.join('、') || null,
+    reviewers: rv.roles.length ? rv.roles : ['製片人'],
+    reviewAll: rv.all,
     status: text(p['狀態']) || '尚未開始',
     due: (p['預計交付日']?.start || '').slice(0, 10) || null,
     version: text(p['版本號']) || null,
@@ -38,12 +52,22 @@ export function normalizeProject(record) {
   };
 }
 
-// ---- 角色 ----
-export function makeRoleMap(roles) {
-  const m = new Map();
-  for (const [role, names] of Object.entries(roles.aliases)) for (const n of names) m.set(n, role);
-  return (executor) => (executor && m.get(executor)) || UNMAPPED;
+// ---- 角色（roles.json）：canon 把舊寫法換成正式名稱；groupOf 查角色屬於哪一組 ----
+export function makeRoles(cfg) {
+  const alias = new Map();
+  const group = new Map();
+  for (const [g, rs] of cfg.groups) for (const r of rs) { alias.set(r, r); group.set(r, g); }
+  for (const [role, names] of Object.entries(cfg.aliases || {})) for (const n of names) alias.set(n, role);
+  const canon = (n) => { const s = String(n ?? '').trim(); return alias.get(s) || s; };
+  return {
+    cfg, canon,
+    all: cfg.groups.flatMap(([, rs]) => rs),
+    groups: cfg.groups.map(([g]) => g),
+    groupOf: (r) => group.get(canon(r)) || UNMAPPED,
+  };
 }
+// 任務屬於哪些組（執行職掌的每個角色各自的組）
+const groupsOf = (t, rm) => [...new Set(t.executors.map(rm.groupOf).filter((g) => g !== UNMAPPED))];
 
 // ---- 日期（台北時間） ----
 export function taipeiToday(now = new Date()) {
@@ -128,17 +152,20 @@ export function filterTasks(tasks, key, today = taipeiToday()) {
   return test ? tasks.filter(test).sort(byDue) : [];
 }
 
-// 我的工作／我的進度：只算執行職掌對應到我在這個專案的角色（roles，一人可以兼多個角色）的任務。
-// projectId 是 'all' 時算我參與的所有專案：rolesFor(專案) 回傳我在那個專案的角色
-export function buildMine({ tasks, role, roles = role ? [role] : [], roleOf, projectId, rolesFor = () => roles, today = taipeiToday() }) {
+// 我的工作／我的進度：執行職掌裡有我在這個專案的角色（roles，一人可以兼多個角色）的任務；
+// toReview 是待審核、審核職掌裡有我的角色的任務。projectId 是 'all' 時算我參與的所有專案：rolesFor(專案) 回傳我在那個專案的角色
+export function buildMine({ tasks, role, roles = role ? [role] : [], projectId, rolesFor = () => roles, today = taipeiToday() }) {
   const week = weekRange(today);
-  const mine = tasks.filter((t) => (projectId === 'all' ? rolesFor(t.projectId) : t.projectId === projectId ? roles : [])
-    .includes(roleOf(t.executor)))
-    .map((t) => ({ ...t, role: roleOf(t.executor) }));
+  const myRoles = (t) => (projectId === 'all' ? rolesFor(t.projectId) : t.projectId === projectId ? roles : []);
+  const mine = tasks.filter((t) => t.executors.some((r) => myRoles(t).includes(r)))
+    .map((t) => ({ ...t, role: t.executor }));
+  const toReview = tasks.filter((t) => t.status === '待審核' && t.reviewers.some((r) => myRoles(t).includes(r)))
+    .map((t) => ({ ...t, role: t.executor })).sort(byDue);
   return {
     today,
     week,
     tasks: mine,
+    toReview,
     summary: summarize(mine, today, week),
     lists: lists(mine, today, week),
     stages: byStage(mine, today, week),
@@ -146,15 +173,16 @@ export function buildMine({ tasks, role, roles = role ? [role] : [], roleOf, pro
   };
 }
 
-// 團隊進度：group 是「全部」或某個角色；roles 用來列出各角色的列。projectId 是 'all' 時加總 projects 裡的專案
-export function buildTeam({ tasks, roles, roleOf, projectId, projects = [], group = '全部', today = taipeiToday() }) {
+// 團隊進度：group 是「全部」或某一組；rm 是 makeRoles 的結果，用來列出各組的列。projectId 是 'all' 時加總 projects 裡的專案
+// 執行職掌有多個角色、分屬不同組時，這項任務在每一組都算一次（各組加起來會比總數多）
+export function buildTeam({ tasks, rm, projectId, projects = [], group = '全部', today = taipeiToday() }) {
   const week = weekRange(today);
   const inScope = projectId === 'all' ? (t) => projects.includes(t.projectId) : (t) => t.projectId === projectId;
-  const scoped = tasks.filter(inScope).map((t) => ({ ...t, role: roleOf(t.executor) }));
-  const shown = group === '全部' ? scoped : scoped.filter((t) => t.role === group);
-  const roleRows = [...roles.creators, ...roles.managers, UNMAPPED]
-    .map((r) => ({ role: r, ...summarize(scoped.filter((t) => t.role === r), today, week) }))
-    .filter((row) => row.total > 0 || row.role !== UNMAPPED);
+  const scoped = tasks.filter(inScope).map((t) => ({ ...t, role: t.executor, groups: groupsOf(t, rm) }));
+  const shown = group === '全部' ? scoped : scoped.filter((t) => t.groups.includes(group));
+  const roleRows = [...rm.groups, UNMAPPED]
+    .map((g) => ({ role: g, ...summarize(scoped.filter((t) => (g === UNMAPPED ? !t.groups.length : t.groups.includes(g))), today, week) }))
+    .filter((row) => row.total > 0);
   return {
     today,
     week,
@@ -165,6 +193,6 @@ export function buildTeam({ tasks, roles, roleOf, projectId, projects = [], grou
     stages: byStage(shown, today, week),
     statuses: byStatus(shown),
     roles: roleRows,
-    unmapped: scoped.filter((t) => t.role === UNMAPPED).sort(bySeq),
+    unmapped: scoped.filter((t) => !t.groups.length).sort(bySeq),
   };
 }

@@ -1,4 +1,4 @@
-import { buildMine, buildTeam, filterLabel, filterTasks, makeRoleMap, normalizeProject, normalizeTask } from './stats.js';
+import { buildMine, buildTeam, filterLabel, filterTasks, makeRoles, normalizeProject, normalizeTask } from './stats.js';
 
 // ===== 設定：LIFF ID 與 API 網址。正式網址（GitHub Pages）一律用真資料；本機預覽才載入 mock.js =====
 // 所有畫面都送到 Make 情境「風雅存｜LIFF API」，欄位 a 是動作：
@@ -59,7 +59,7 @@ const VIEWS = ['join', 'work', 'approve', 'team', 'task', 'cloud'];
 const askedView = params.get('v') === 'progress' ? 'work' : params.get('v');
 const S = {
   view: VIEWS.includes(askedView) ? askedView : null,
-  roles: null, roleOf: null,
+  roles: null, rm: null,
   me: null, tasks: null, projects: null, projectId: null, group: '全部',
   // 從進度頁點數字帶過來的篩選（見 stats.js 的 filterTasks）
   filter: params.get('f') || null,
@@ -74,19 +74,20 @@ const parseKeys = (keys) => String(keys || '').split('|').filter(Boolean).map((k
   const [status, pid, role] = k.split(':');
   return { status, pid: plainId(pid), role };
 }).filter((a) => a.pid && a.role);
-const approved = () => (S.me?.assign || []).filter((a) => a.status === '已核准');
+const approved = () => (S.me?.assign || []).filter((a) => a.status === '已核准').map((a) => ({ ...a, role: S.rm.canon(a.role) }));
 const rolesIn = (pid) => approved().filter((a) => a.pid === plainId(pid)).map((a) => a.role);
 const hasRole = (role) => approved().some((a) => a.role === role);
 const isMember = () => S.me?.state === 'member';
 // 平台管理者（Notion 名冊勾選）：核准所有專案的所有申請（含製片人），看得到所有專案
 const isAdmin = () => S.me?.admin === 'yes';
-const managesIn = (pid) => isAdmin() || rolesIn(pid).some((r) => S.roles.managers.includes(r));
-// 製片人、副製片、導演（任一專案）看得到團隊進度；製片人核准自己專案的成員（製片人除外）
-const isManager = () => isMember() && (isAdmin() || approved().some((a) => S.roles.managers.includes(a.role)));
-const isApprover = () => isMember() && (isAdmin() || hasRole('製片人'));
-const ROLE_RANK = ['製片人', '導演', '副製片', '編劇', '藝術總監', '動畫總監', '聲音總監'];
-const topRole = () => (isAdmin() ? '平台管理者' : ROLE_RANK.find(hasRole) || '');
-const byRank = (roles) => ROLE_RANK.filter((r) => roles.includes(r));
+// 監製、製片人、製片經理、導演看得到該專案全部任務與團隊進度（roles.json 的 see_all）
+const managesIn = (pid) => isAdmin() || rolesIn(pid).some((r) => S.roles.see_all.includes(r));
+const isManager = () => isMember() && (isAdmin() || approved().some((a) => S.roles.see_all.includes(a.role)));
+// 製片人、製片經理核准自己專案的成員（製片人的申請只有平台管理者能核准）
+const isApprover = () => isMember() && (isAdmin() || approved().some((a) => S.roles.app_approvers.includes(a.role)));
+const roleOrder = () => [...new Set([...S.roles.rank, ...S.rm.all])];
+const byRank = (roles) => [...roleOrder().filter((r) => roles.includes(r)), ...roles.filter((r) => !roleOrder().includes(r))];
+const topRole = () => (isAdmin() ? '平台管理者' : byRank(approved().map((a) => a.role))[0] || '');
 // 身分＝專案＋職稱，記成「專案編號:角色」。我的工作可以切換身分（有兩個以上才出現切換）
 const identities = () => (S.projects || []).flatMap((p) => byRank(rolesIn(p.id)).map((r) => `${p.id}:${r}`));
 const splitIdentity = (key) => { const i = key.lastIndexOf(':'); return { pid: key.slice(0, i), role: key.slice(i + 1) }; };
@@ -99,8 +100,14 @@ function badgeText() {
   if (ids.length) return ids.length > 1 ? `${identityText(ids[0])} ＋${ids.length - 1}` : identityText(ids[0]);
   return byRank(approved().map((a) => a.role)).join('・');
 }
-// 七個角色都能申請（2026-11-02 起）；製片人的申請只有平台管理者能核准
-const APPLY_ROLES = () => [...S.roles.managers, ...S.roles.creators];
+// 所有角色都能申請（2026-12-22 起）；製片人的申請只有平台管理者能核准
+const APPLY_ROLES = () => S.rm.all;
+const APPROVER_TEXT = '製片人或製片經理';
+// 角色下拉選單依組別分段；skip 是不列出的角色
+const roleOptions = (selected, skip = []) => S.roles.groups.map(([g, rs]) => {
+  const list = rs.filter((r) => !skip.includes(r));
+  return list.length ? `<optgroup label="${esc(g)}">${list.map((r) => `<option ${r === selected ? 'selected' : ''}>${esc(r)}</option>`).join('')}</optgroup>` : '';
+}).join('');
 
 // ===== 共用元件 =====
 function fmtDate(d) {
@@ -183,13 +190,13 @@ function render() {
   if (!S.me) { $('#app').innerHTML = '<p class="blocked">讀取中…</p>'; return; }
   if (st === 'disabled') return blocked('帳號已停用', '如有疑問請洽製片人。');
   if (S.view === 'join' || !isMember()) return renderJoin();
-  if (S.view === 'approve') return isApprover() ? renderApprove() : blocked('沒有權限', '只有製片人可以核准團隊成員。');
-  if (S.view === 'team' && !isManager()) return blocked('沒有權限', '團隊進度只開放給製片人、副製片與導演。');
+  if (S.view === 'approve') return isApprover() ? renderApprove() : blocked('沒有權限', `只有${APPROVER_TEXT}可以核准團隊成員。`);
+  if (S.view === 'team' && !isManager()) return blocked('沒有權限', `團隊進度只開放給${S.roles.see_all.join('、')}。`);
   if (S.view === 'task') return renderTask();
   if (S.view === 'cloud') return renderCloud();
   if (!S.tasks) { $('#app').innerHTML = '<p class="blocked">讀取任務中…</p>'; return; }
   renderProjectSelect();
-  if (!S.projectId) return blocked('目前沒有專案', S.view === 'team' ? '你還沒有擔任任何專案的製片人、副製片或導演。' : '你參與的專案目前沒有任務。');
+  if (!S.projectId) return blocked('目前沒有專案', S.view === 'team' ? `你還沒有擔任任何專案的${S.roles.see_all.join('、')}。` : '你參與的專案目前沒有任務。');
   if (S.view === 'team') return renderTeam();
   return renderWork();
 }
@@ -198,7 +205,7 @@ function blocked(title, text) {
   $('#app').innerHTML = `<div class="blocked"><h2>${esc(title)}</h2><p>${esc(text)}</p></div>`;
 }
 
-// 團隊進度只列我管理的專案（製片人、副製片、導演；平台管理者全部）；我的工作列我有角色的專案
+// 團隊進度只列我管理的專案（監製、製片人、製片經理、導演；平台管理者全部）；我的工作列我有角色的專案
 const visibleProjects = () => (S.projects || []).filter((p) => (S.view === 'team' ? managesIn(p.id) : rolesIn(p.id).length));
 // 專案標籤：參與兩個以上專案時出現「全部專案」＋各專案，「全部專案」看總工作量，其他看個別專案
 function renderProjectSelect() {
@@ -230,8 +237,8 @@ function renderJoin() {
       <p class="lead">下方選單會依你的最高角色（${esc(topRole())}）自動切換。</p></div>
       <div class="links">${links.map(([v, ic, t, d]) => `<a class="link" href="?v=${v}"><span class="ic">${ic}</span><span><b>${t}</b><small>${d}</small></span></a>`).join('')}</div>`);
   } else {
-    html.push(`<h1>加入團隊成員</h1><p class="lead">${m.state === 'pending' ? '申請審核中，該專案的製片人核准後，下方選單會自動換成團隊版。'
-      : m.state === 'rejected' ? '上次的申請沒有通過，可以重新申請。' : '選擇要加入的專案與角色，由該專案的製片人核准。'}</p>`);
+    html.push(`<h1>加入團隊成員</h1><p class="lead">${m.state === 'pending' ? `申請審核中，該專案的${APPROVER_TEXT}核准後，下方選單會自動換成團隊版。`
+      : m.state === 'rejected' ? '上次的申請沒有通過，可以重新申請。' : `選擇要加入的專案與角色，由該專案的${APPROVER_TEXT}核准。`}</p>`);
   }
   if (assign.length) {
     html.push(`<section class="card"><h2>我的專案角色<span class="count">${assign.length}</span></h2><ul class="tasks">${assign.map((a) => `<li>
@@ -246,8 +253,8 @@ function renderJoin() {
     <label class="f">專案 <b>*</b><select id="fProject"><option value="">請選擇</option>
       ${open.map((p) => `<option value="${esc(p.id)}" ${p.id === f.project ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
     <label class="f">角色 <b>*</b><select id="fRole"><option value="">請選擇</option>
-      ${APPLY_ROLES().map((r) => `<option ${r === f.role ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
-    <p class="empty">製片人的申請由平台管理者核准，其他角色由該專案的製片人核准。同一個人可以申請多個專案或多個角色${S.roles.one_per_role === false ? '' : '；已經有人擔任的角色不能再申請'}。</p>
+      ${roleOptions(f.role)}</select></label>
+    <p class="empty">製片人的申請由平台管理者核准，其他角色由該專案的${APPROVER_TEXT}核准。同一個人可以申請多個專案或多個角色${S.roles.one_per_role === false ? '' : '；已經有人擔任的角色不能再申請'}。</p>
     <label class="f">補充說明（選填）<textarea id="fNote" maxlength="300">${esc(f.note)}</textarea></label>
   </section>`);
   $('#app').innerHTML = html.join('');
@@ -279,17 +286,20 @@ function renderWork() {
   else if (mine.length > 1 && new Set(mine.map((g) => splitIdentity(g).pid)).size > 1) S.projectId = 'all';
   const only = (roles) => (picked ? roles.filter((r) => r === picked.role) : roles);
   const v = buildMine({ tasks: S.tasks, roles: only(rolesIn(S.projectId)), rolesFor: (pid) => only(rolesIn(pid)),
-    roleOf: S.roleOf, projectId: S.projectId });
-  const opts = { today: v.today, showRole: !picked && mine.length > 1 };
+    projectId: S.projectId });
+  const opts = { today: v.today, showRole: true };
   // 已經是成員的人也能再申請別的專案或角色
   const applyLink = `<a class="link" href="?v=join"><span class="ic">➕</span><span><b>申請新專案的職位</b>
-    <small>七個角色都能申請；看我在各專案的角色與申請狀態</small></span></a>`;
+    <small>所有角色都能申請；看我在各專案的角色與申請狀態</small></span></a>`;
+  // 審核職掌裡有我的角色、正在等審核的工作
+  const reviewCard = v.toReview.length ? listCard('待我審核・點進去核准或退回', v.toReview, opts) : '';
   if (!v.summary.total) {
-    $('#app').innerHTML = `<p class="empty center">${S.projectId === 'all' ? '你參與的專案' : '這個專案'}目前沒有指派給你的任務</p>${applyLink}`;
+    $('#app').innerHTML = `${reviewCard}<p class="empty center">${S.projectId === 'all' ? '你參與的專案' : '這個專案'}目前沒有指派給你執行的任務</p>${applyLink}`;
     setFoot(v); return;
   }
   const who = picked ? identityText(S.group) : '我';
   const html = [progressCard(S.projectId === 'all' ? `${who}的總工作量（全部專案）` : `${who}的進度`, v.summary), statusTiles(v.summary)];
+  if (reviewCard && !S.filter) html.unshift(reviewCard);
   if (S.filter) {
     $('#app').innerHTML = [html[1], ...filteredView(v, { showRole: opts.showRole })].join('');
     setFoot(v);
@@ -352,10 +362,11 @@ async function loadLinks() {
 
 // ---- 團隊進度 ----
 function renderTeam() {
-  const groups = ['全部', ...S.roles.creators, ...S.roles.managers];
-  $('#tabs').innerHTML = groups.map((g) => `<button data-group="${g}" aria-pressed="${g === S.group}">${g}</button>`).join('');
+  const groups = ['全部', ...S.rm.groups];
+  if (!groups.includes(S.group)) S.group = '全部';
+  $('#tabs').innerHTML = groups.map((g) => `<button data-group="${esc(g)}" aria-pressed="${g === S.group}">${esc(g)}</button>`).join('');
   $('#tabs').hidden = false;
-  const v = buildTeam({ tasks: S.tasks, roles: S.roles, roleOf: S.roleOf, projectId: S.projectId, projects: scopeIds(), group: S.group });
+  const v = buildTeam({ tasks: S.tasks, rm: S.rm, projectId: S.projectId, projects: scopeIds(), group: S.group });
   // 團隊進度點數字：留在團隊進度，用目前的組別篩選
   if (S.filter) {
     $('#app').innerHTML = filteredView(v, { showRole: S.group === '全部' }).join('');
@@ -378,7 +389,7 @@ function renderTeam() {
     }
     if (v.unmapped.length) {
       html.push(`<details class="card warn-card"><summary>⚠ ${v.unmapped.length} 項任務的執行職掌對不到角色</summary>
-        <p class="empty">請在 Notion 把「執行職掌」改成七個角色之一。</p>
+        <p class="empty">請在 Notion 檢查「執行職掌」，要選專案角色表裡有的角色。</p>
         <ul class="tasks">${v.unmapped.map((t) => `<li><span class="t-name">${esc(t.name)}</span><span class="t-meta">目前：${esc(t.executor || '（空白）')}</span></li>`).join('')}</ul></details>`);
     }
     if (canPush(S.projectId)) html.push(pushCard());
@@ -390,7 +401,7 @@ function renderTeam() {
 }
 
 // ---- LINE 進度推播（📣 專案推播）：該專案的製片人、導演可以設定；推給專案全體已核准成員 ----
-const canPush = (pid) => pid !== 'all' && (isAdmin() || rolesIn(pid).some((r) => r === '製片人' || r === '導演'));
+const canPush = (pid) => pid !== 'all' && (isAdmin() || rolesIn(pid).some((r) => S.roles.push_setters.includes(r)));
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 function parsePush(results) {
   const q = results?.[0]?.properties || {};
@@ -468,7 +479,7 @@ async function setupProject(pid) {
 function renderApprove() {
   if (!S.pending) { $('#app').innerHTML = '<p class="blocked">讀取申請中…</p>'; return; }
   if (!S.pending.length) {
-    $('#app').innerHTML = '<div class="status"><div class="big">✅</div><h2>目前沒有待核准的申請</h2><p class="lead">有人申請加入你擔任製片人的專案時，會出現在這裡。</p></div>';
+    $('#app').innerHTML = `<div class="status"><div class="big">✅</div><h2>目前沒有待核准的申請</h2><p class="lead">有人申請加入你擔任${APPROVER_TEXT}的專案時，會出現在這裡。</p></div>`;
     return;
   }
   $('#app').innerHTML = `<section class="card"><h2>待核准<span class="count">${S.pending.length}</span></h2>
@@ -476,13 +487,12 @@ function renderApprove() {
       <div><b>${esc(p.name)}</b> <span class="meta">${esc(p.pname)}</span></div>
       <div class="meta">申請角色：${esc(p.role || '—')}${p.role === '製片人' ? '（需平台管理者核准）' : ''}・${esc(p.time)}</div>
       ${p.note ? `<div class="meta">說明：${esc(p.note)}</div>` : ''}
-      <div class="actions"><select aria-label="核准的角色">${APPLY_ROLES().filter((r) => isAdmin() || r !== '製片人')
-        .map((r) => `<option ${r === p.role ? 'selected' : ''}>${r}</option>`).join('')}</select>
+      <div class="actions"><select aria-label="核准的角色">${roleOptions(p.role, isAdmin() ? [] : S.roles.admin_only)}</select>
         <button class="btn ok" data-act="approve" ${p.busy ? 'disabled' : ''}>核准</button>
         <button class="btn no" data-act="reject" ${p.busy ? 'disabled' : ''}>退回</button></div>
     </div>`).join('')}</section>
-    <p class="empty center">${isAdmin() ? '你是平台管理者，列出所有專案的申請（含製片人）。' : '只會列出你擔任製片人的專案；製片人的申請由平台管理者核准。'}
-    核准後會記下核准人，對方的 LINE 選單會自動換成對應角色的版本。</p>`;
+    <p class="empty center">${isAdmin() ? '你是平台管理者，列出所有專案的申請（含製片人）。' : `只會列出你擔任${APPROVER_TEXT}的專案；製片人的申請由平台管理者核准。`}
+    核准後會記下核准人，對方的 LINE 選單會自動換成對應角色的版本；退回時對方會收到 LINE 通知。</p>`;
 }
 
 // ---- 工作項目（明細、交件、審核） ----
@@ -503,10 +513,13 @@ function parseDetail(r) {
   const p = r.task || {};
   const files = Array.isArray(p['交付檔案上傳']) ? p['交付檔案上傳'] : [];
   return {
-    // own：我負責這個職掌；canReview：我是這項工作的審核者（總監的工作→導演，導演／副製片／製片人的工作→製片人）
+    // own：執行職掌裡有我的角色；canReview：審核職掌裡有我的角色，而且這一輪還沒核准過
+    // reviewers／mode：審核職掌的角色與 and（全部都要核准）或 or（任一位）；approved：and 審核這一輪已核准的角色
     id: r.id, own: r.own === 'yes', canReview: r.canReview === 'yes', reviewerRole: r.reviewer || '',
+    reviewers: r.reviewers || [], mode: r.mode || 'or', approved: r.approved || [], myReview: (r.myReview || []).join('、'),
     name: plain(p['任務名稱']), stage: plain(p['階段']), workflow: plain(p['工作流程']), check: plain(p['查核點']),
-    executor: plain(p['執行職掌']), status: plain(p['狀態']) || '尚未開始', version: plain(p['版本號']),
+    executor: (Array.isArray(p['執行職掌']) ? p['執行職掌'].map((x) => x?.name).filter((n) => n && !['or', 'and'].includes(n)).map(S.rm.canon).join('、')
+      : plain(p['執行職掌'])), status: plain(p['狀態']) || '尚未開始', version: plain(p['版本號']),
     due: (p['預計交付日']?.start || '').slice(0, 10) || null,
     link: typeof p['交付雲端連結'] === 'string' ? p['交付雲端連結'] : '',
     files: files.map((f) => ({ name: f.name || '檔案', url: f.url || f.external?.url || f.file?.url || '' })).filter((f) => f.url),
@@ -561,7 +574,8 @@ function rounds(logs) {
   }
   return [...map].map(([version, items]) => {
     const last = items[items.length - 1];
-    const result = { 核准: '已核准', 退回: '退回修改', 送審: '待審核' }[last.action] || '製作中';
+    // and 審核只有部分核准時，紀錄的狀態仍是待審核
+    const result = (last.action === '核准' && last.status) || { 核准: '已核准', 退回: '退回修改', 送審: '待審核' }[last.action] || '製作中';
     return { version, items, result };
   });
 }
@@ -573,9 +587,15 @@ function statusCard(t) {
   const prevReturn = lastReturn && lastReturn.version !== t.version ? lastReturn : null;
   const parts = [];
   if (t.status === '待審核') {
+    // and 審核：列出還在等誰
+    const waiting = t.mode === 'and' ? t.reviewers.filter((r) => !t.approved.includes(r)) : [];
+    const waitText = t.mode === 'and'
+      ? `${waiting.join('、')}審核（要 ${t.reviewers.join('、')} 全部核准${t.approved.length ? `；已核准：${t.approved.join('、')}` : ''}）`
+      : `${t.reviewerRole || '審核者'}審核`;
     parts.push(t.own
-      ? `<p>你已送審 <b>${esc(t.version)}</b>${when(t.submittedAt)}，等${esc(t.reviewerRole || '審核者')}審核。</p>`
-      : `<p><b>${esc(t.submitter || '執行者')}</b>${t.submittedAt ? ` 在 ${fmtTime(t.submittedAt)}` : ''} 送審 <b>${esc(t.version)}</b>${t.canReview ? '，請審核。' : `，等${esc(t.reviewerRole || '審核者')}審核。`}</p>`);
+      ? `<p>你已送審 <b>${esc(t.version)}</b>${when(t.submittedAt)}，等${esc(waitText)}。</p>`
+      : `<p><b>${esc(t.submitter || '執行者')}</b>${t.submittedAt ? ` 在 ${fmtTime(t.submittedAt)}` : ''} 送審 <b>${esc(t.version)}</b>${t.canReview ? '，請審核。' : `，等${esc(waitText)}。`}</p>`);
+    if (t.canReview && t.mode === 'and') parts.push(`<p class="muted">這項工作要 ${esc(t.reviewers.join('、'))} 全部核准才算通過；任一位退回就會退回修改。</p>`);
     if (prevReturn) {
       parts.push(`<div class="compare">${quote(`上一版 ${esc(prevReturn.version)} 的審核意見・${esc(who(prevReturn.role, prevReturn.name))}`, prevReturn.note, 'warn')}
         ${quote(`這一版 ${esc(t.version)} 的說明・${esc(lastSubmit?.name || t.submitter)}`, lastSubmit?.note || '')}</div>`);
@@ -629,7 +649,7 @@ function renderTask() {
       <label class="f">審核意見（退回時必填，會留在修改歷程讓下一版對照）<textarea id="rComment" maxlength="1000" placeholder="例如：角色比例再修正，背景色調偏冷"></textarea></label>
       <div class="actions2"><button class="btn ok" data-review="approve" ${d.busy ? 'disabled' : ''}>核准</button>
         <button class="btn no" data-review="return" ${d.busy ? 'disabled' : ''}>退回修改</button></div>
-      <p class="empty">送出後會記下你的身分（${esc(t.reviewerRole)}）與姓名。</p></section>`);
+      <p class="empty">送出後會記下你的身分（${esc(t.myReview || t.reviewerRole)}）與姓名。</p></section>`);
   }
   if (canEdit) {
     const status = SAVE_STATUSES.includes(t.status) ? t.status : '執行創作中';
@@ -773,18 +793,20 @@ async function reviewTask(decision) {
   const d = S.detail;
   const comment = $('#rComment').value.trim();
   if (decision === 'return' && !comment) return toast('退回時請寫下審核意見');
-  if (decision === 'approve' && !confirm(`確定核准「${d.data.name}」？核准後執行者不能再修改。`)) return;
+  const lastOne = d.data.mode !== 'and' || d.data.reviewers.filter((r) => !d.data.approved.includes(r)).length <= 1;
+  if (decision === 'approve' && !confirm(`確定核准「${d.data.name}」？${lastOne ? '核准後執行者不能再修改。' : '還要等其他審核者核准才算通過。'}`)) return;
   d.busy = true; render();
   try {
-    await api.review(d.id, decision, comment);
-    toast(decision === 'approve' ? '已核准' : '已退回，成員可在我的工作看到審核意見');
+    const r = await api.review(d.id, decision, comment);
+    toast(decision !== 'approve' ? '已退回，成員可在我的工作看到審核意見'
+      : r.result === '待審核' ? `已核准，還要等 ${(r.waiting || []).join('、')} 核准` : '已核准');
     S.tasks = null;
     await openTask(d.id);
   } catch (x) {
     d.busy = false;
     if (handleApiError(x)) return;
-    toast(x.code === 'bad_target' ? '這項工作已經不是待審核了' : '操作失敗，請再試一次');
-    if (x.code === 'bad_target') return openTask(d.id);
+    toast(x.code === 'bad_target' ? '這項工作已經不是待審核了' : x.code === 'already' ? '你已經核准過這一版了' : '操作失敗，請再試一次');
+    if (x.code === 'bad_target' || x.code === 'already') return openTask(d.id);
     render();
   }
 }
@@ -859,7 +881,7 @@ async function sendApply() {
     await api.apply(f);
     S.me = withAssign(await api.me());
     S.busy = false; S.form = { ...S.form, project: '', role: '', note: '' };
-    toast(f.role === '製片人' ? '已送出，等待平台管理者核准' : '已送出，等待該專案的製片人核准'); render(); scrollTo(0, 0);
+    toast(S.roles.admin_only.includes(f.role) ? '已送出，等待平台管理者核准' : `已送出，等待該專案的${APPROVER_TEXT}核准`); render(); scrollTo(0, 0);
   } catch (x) {
     S.busy = false;
     if (!handleApiError(x)) { toast(x.code === 'taken' ? '這個專案的這個角色已經有人擔任了' : '送出失敗，請再按一次'); render(); }
@@ -926,14 +948,14 @@ function parseApps(results) {
       id: r.id, pid, name: name || '（未填姓名）', pname: names.get(pid) || pname || '', role: q['角色']?.select?.name || '',
       note: rt(q['備註']), time: fmtTime(q['申請時間']?.date?.start || r.created_time),
     };
-  // 平台管理者看全部；製片人只看自己專案、製片人以外的申請
-  }).filter((a) => isAdmin() || (rolesIn(a.pid).includes('製片人') && a.role !== '製片人'));
+  // 平台管理者看全部；製片人、製片經理只看自己專案、製片人以外的申請
+  }).filter((a) => isAdmin() || (rolesIn(a.pid).some((r) => S.roles.app_approvers.includes(r)) && !S.roles.admin_only.includes(S.rm.canon(a.role))));
 }
 
 async function loadTasks() {
   const r = await api.tasks();
   // 總監的回應裡，不屬於自己角色的資料列欄位是空的（見 tools/make_blueprints.py 的 to_json）
-  S.tasks = r.tasks.filter((t) => t && t.id).map(normalizeTask);
+  S.tasks = r.tasks.filter((t) => t && t.id).map((t) => normalizeTask(t, S.rm.canon));
   // 專案資料庫已沒有專案狀態欄位（2026-10-31），只列出有任務的專案，任務多的排前面
   S.allProjects = r.projects.map(normalizeProject);
   const count = new Map();
@@ -947,7 +969,7 @@ async function loadTasks() {
 
 (async () => {
   S.roles = await (await fetch('roles.json', { cache: 'no-cache' })).json();
-  S.roleOf = makeRoleMap(S.roles);
+  S.rm = makeRoles(S.roles);
   if (IN_LIFF_HOST) {
     try {
       await liff.init({ liffId: CONFIG.liffId });

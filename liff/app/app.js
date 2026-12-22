@@ -78,12 +78,12 @@ const approved = () => (S.me?.assign || []).filter((a) => a.status === '已核�
 const rolesIn = (pid) => approved().filter((a) => a.pid === plainId(pid)).map((a) => a.role);
 const hasRole = (role) => approved().some((a) => a.role === role);
 const isMember = () => S.me?.state === 'member';
-// 平台管理者（Notion 名冊勾選）：核准所有專案的所有申請（含製片人），看得到所有專案
+// 平台管理者（Notion 名冊勾選）：核准所有專案的所有申請（含監製、製片人），看得到所有專案
 const isAdmin = () => S.me?.admin === 'yes';
 // 監製、製片人、製片經理、導演看得到該專案全部任務與團隊進度（roles.json 的 see_all）
 const managesIn = (pid) => isAdmin() || rolesIn(pid).some((r) => S.roles.see_all.includes(r));
 const isManager = () => isMember() && (isAdmin() || approved().some((a) => S.roles.see_all.includes(a.role)));
-// 製片人、製片經理核准自己專案的成員（製片人的申請只有平台管理者能核准）
+// 製片人、製片經理核准自己專案的成員（監製、製片人的申請只有平台管理者能核准）
 const isApprover = () => isMember() && (isAdmin() || approved().some((a) => S.roles.app_approvers.includes(a.role)));
 const roleOrder = () => [...new Set([...S.roles.rank, ...S.rm.all])];
 const byRank = (roles) => [...roleOrder().filter((r) => roles.includes(r)), ...roles.filter((r) => !roleOrder().includes(r))];
@@ -100,8 +100,9 @@ function badgeText() {
   if (ids.length) return ids.length > 1 ? `${identityText(ids[0])} ＋${ids.length - 1}` : identityText(ids[0]);
   return byRank(approved().map((a) => a.role)).join('・');
 }
-// 所有角色都能申請（2026-12-22 起）；製片人的申請只有平台管理者能核准
+// 所有角色都能申請（2026-12-22 起）；監製、製片人的申請只有平台管理者能核准（roles.json 的 admin_only）
 const APPLY_ROLES = () => S.rm.all;
+const ADMIN_ONLY_TEXT = () => S.roles.admin_only.join('、');
 const APPROVER_TEXT = '製片人或製片經理';
 // 角色下拉選單依組別分段；skip 是不列出的角色
 const roleOptions = (selected, skip = []) => S.roles.groups.map(([g, rs]) => {
@@ -254,7 +255,7 @@ function renderJoin() {
       ${open.map((p) => `<option value="${esc(p.id)}" ${p.id === f.project ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
     <label class="f">角色 <b>*</b><select id="fRole"><option value="">請選擇</option>
       ${roleOptions(f.role)}</select></label>
-    <p class="empty">製片人的申請由平台管理者核准，其他角色由該專案的${APPROVER_TEXT}核准。同一個人可以申請多個專案或多個角色${S.roles.one_per_role === false ? '' : '；已經有人擔任的角色不能再申請'}。</p>
+    <p class="empty">${ADMIN_ONLY_TEXT()}的申請由平台管理者核准，其他角色由該專案的${APPROVER_TEXT}核准。同一個人可以申請多個專案或多個角色${S.roles.one_per_role === false ? '' : '；已經有人擔任的角色不能再申請'}。</p>
     <label class="f">補充說明（選填）<textarea id="fNote" maxlength="300">${esc(f.note)}</textarea></label>
   </section>`);
   $('#app').innerHTML = html.join('');
@@ -457,7 +458,7 @@ function setupCard() {
   const todo = (S.allProjects || []).filter((p) => p.status === '進行中' && !has.has(p.id));
   if (!todo.length) return '';
   return `<section class="card"><h2>🎬 建立專案工作</h2>
-    <p class="lead">這些專案還沒有任務。按下後會從「動畫專案範本任務」複製 47 項任務，並建好 IP 資料庫七個分類與推播設定（關閉）。</p>
+    <p class="lead">這些專案還沒有任務。按下後會從「動畫專案範本任務」複製全部任務（目前 93 項），並建好 IP 資料庫七個分類與推播設定（關閉）。</p>
     <ul class="tasks setup-list">${todo.map((p) => `<li><span class="t-name">${esc(p.name)}</span>
       <button class="primary small" data-setup="${p.id}" ${S.setupBusy ? 'disabled' : ''}>${S.setupBusy === p.id ? '建立中…' : '建立專案工作'}</button></li>`).join('')}</ul></section>`;
 }
@@ -485,13 +486,13 @@ function renderApprove() {
   $('#app').innerHTML = `<section class="card"><h2>待核准<span class="count">${S.pending.length}</span></h2>
     ${S.pending.map((p) => `<div class="applicant" data-id="${esc(p.id)}">
       <div><b>${esc(p.name)}</b> <span class="meta">${esc(p.pname)}</span></div>
-      <div class="meta">申請角色：${esc(p.role || '—')}${p.role === '製片人' ? '（需平台管理者核准）' : ''}・${esc(p.time)}</div>
+      <div class="meta">申請角色：${esc(p.role || '—')}${S.roles.admin_only.includes(S.rm.canon(p.role)) ? '（需平台管理者核准）' : ''}・${esc(p.time)}</div>
       ${p.note ? `<div class="meta">說明：${esc(p.note)}</div>` : ''}
       <div class="actions"><select aria-label="核准的角色">${roleOptions(p.role, isAdmin() ? [] : S.roles.admin_only)}</select>
         <button class="btn ok" data-act="approve" ${p.busy ? 'disabled' : ''}>核准</button>
         <button class="btn no" data-act="reject" ${p.busy ? 'disabled' : ''}>退回</button></div>
     </div>`).join('')}</section>
-    <p class="empty center">${isAdmin() ? '你是平台管理者，列出所有專案的申請（含製片人）。' : `只會列出你擔任${APPROVER_TEXT}的專案；製片人的申請由平台管理者核准。`}
+    <p class="empty center">${isAdmin() ? `你是平台管理者，列出所有專案的申請（含${ADMIN_ONLY_TEXT()}）。` : `只會列出你擔任${APPROVER_TEXT}的專案；${ADMIN_ONLY_TEXT()}的申請由平台管理者核准。`}
     核准後會記下核准人，對方的 LINE 選單會自動換成對應角色的版本；退回時對方會收到 LINE 通知。</p>`;
 }
 

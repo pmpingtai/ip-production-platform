@@ -154,7 +154,7 @@
     async pending() { await wait(300); return { ok: true, apps }; },
     async approve(id, role) {
       await wait(400);
-      if (role === '製片人' && !admin) throw err('bad_target');   // 製片人的申請只有平台管理者能核准
+      if (RC.admin_only.includes(role) && !admin) throw err('bad_target');   // 監製、製片人的申請只有平台管理者能核准
       apps = apps.filter((p) => p.id !== id); return { ok: true };
     },
     async reject(id) { await wait(400); apps = apps.filter((p) => p.id !== id); return { ok: true }; },

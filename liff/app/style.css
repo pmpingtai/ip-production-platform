@@ -256,6 +256,11 @@ details.round .log { margin-top: 8px; padding-left: 4px; }
 .push-card .switch select { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 6px 10px; color: inherit; }
 .push-actions { display: flex; gap: 8px; margin: 12px 0 8px; }
 .push-actions button { flex: 1; }
+.report-card textarea { width: 100%; box-sizing: border-box; }
+.reports { list-style: none; margin: 8px 0 0; padding: 0; }
+.reports li { padding: 10px 0; border-top: 1px solid var(--line); }
+.reports .report-text { margin-top: 4px; font-size: 15px; line-height: 1.6; white-space: normal; word-break: break-word; }
+.report-card details summary { cursor: pointer; padding: 8px 0; color: var(--muted, #888); }
 .primary.small { width: auto; height: 40px; padding: 0 16px; font-size: 15px; white-space: nowrap; }
 .setup-list li { align-items: center; }
 

@@ -88,6 +88,10 @@
       rev: myRev.length > 0, mgr: admin || my.some((r) => RC.see_all.includes(r)) };
   };
   const approvals = {};
+  const reports = { [PA]: [
+    { id: 'rep-1', date: addDays(today, -1), text: '分鏡第 3 場完成初稿\n角色設計主角三視圖送審', name: '示範製片經理', at: `${addDays(today, -1)}T18:30:00+08:00` },
+    { id: 'rep-2', date: addDays(today, -2), text: '劇本第二版定稿', name: '示範製片經理', at: `${addDays(today, -2)}T19:05:00+08:00` },
+  ] };
 
   window.MOCK_API = {
     label: as.includes('+') || admin || asRoles.length ? as.replace(/\+/g, '＋') : { guest: '訪客', pending: '審核中', rejected: '未通過' }[as] || as,
@@ -140,6 +144,24 @@
       if (!['製片人', '導演'].some((r) => mine(pid).includes(r))) throw err('forbidden');
       (pushSet[plain(pid)] ||= { daily: false, hour: 9, instant: false }).last = new Date().toISOString();
       return { ok: true };
+    },
+    // 製作日報：只存在記憶體；示範專案 A 先放兩天的日報
+    async report_get(pid) {
+      await ready; await wait(300);
+      const my = mine(pid);
+      const canWrite = my.some((r) => RC.report_writers.includes(r));
+      if (!admin && !canWrite && !my.some((r) => RC.report_readers.includes(r))) throw err('forbidden');
+      const list = (reports[plain(pid)] || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+      return { ok: true, today, canWrite: canWrite ? 'yes' : 'no', reports: list.map((r) => ({ ...r, text: encodeURIComponent(r.text), name: encodeURIComponent(r.name) })) };
+    },
+    async report_save(f) {
+      await wait(400);
+      if (!mine(f.pid).some((r) => RC.report_writers.includes(r)) || !String(f.text || '').trim()) throw err('forbidden');
+      const list = (reports[plain(f.pid)] ||= []);
+      const same = list.find((r) => r.date === today);
+      const row = { date: today, text: f.text, name, at: new Date().toISOString() };
+      if (same) Object.assign(same, row); else list.push({ id: `rep-${list.length + 1}`, ...row });
+      return { ok: true, date: today, updated: same ? 'yes' : 'no' };
     },
     async setup(pid) {
       await wait(400);

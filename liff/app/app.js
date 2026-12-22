@@ -5,6 +5,7 @@ import { buildMine, buildTeam, filterLabel, filterTasks, makeRoles, normalizePro
 //   me 我的身分與各專案角色（順便校正選單）｜projects 可申請的專案｜apply 申請加入某專案的某角色
 //   tasks 任務與專案｜links 專案雲端資料夾｜pending 待核准名單｜approve 核准｜reject 退回
 //   push_get／push_set／push_now 專案進度推播的設定與試推（該專案的製片人、導演）
+//   report_get／report_save 製作日報（製片經理填；監製、製片人、製片經理看）
 //   task 任務明細與審核紀錄｜save 交件（改狀態、連結、留言、上傳檔案）｜review 審核任務（核准或退回）
 // 角色依專案設定（Notion 帳號管理的「🧩 專案角色」）：一人可以在多個專案兼多個角色
 const CONFIG = {
@@ -44,6 +45,8 @@ let api = {
   push_set: (f) => post({ a: 'push_set', ...f }),
   push_now: (pid) => post({ a: 'push_now', pid }),
   setup: (pid, pname) => post({ a: 'setup', pid, pname }),
+  report_get: (pid) => post({ a: 'report_get', pid }),
+  report_save: (f) => post({ a: 'report_save', ...f }),
   pending: () => post({ a: 'pending' }),
   approve: (id, role) => post({ a: 'approve', id, role }),
   reject: (id) => post({ a: 'reject', id }),
@@ -393,12 +396,60 @@ function renderTeam() {
         <p class="empty">請在 Notion 檢查「執行職掌」，要選專案角色表裡有的角色。</p>
         <ul class="tasks">${v.unmapped.map((t) => `<li><span class="t-name">${esc(t.name)}</span><span class="t-meta">目前：${esc(t.executor || '（空白）')}</span></li>`).join('')}</ul></details>`);
     }
+    if (canReport(S.projectId)) html.splice(1, 0, reportCard());
     if (canPush(S.projectId)) html.push(pushCard());
   }
   if (isAdmin()) html.push(setupCard());
   $('#app').innerHTML = html.join('');
   setFoot(v);
   if (S.group === '全部' && canPush(S.projectId) && S.push?.pid !== S.projectId) loadPush(S.projectId);
+  if (S.group === '全部' && canReport(S.projectId) && S.report?.pid !== S.projectId) loadReport(S.projectId);
+}
+
+// ---- 製作日報（🗒️ 製作日報）：該專案的製片經理每天填一筆；監製、製片人、製片經理可以看 ----
+const canReport = (pid) => pid !== 'all' && (isAdmin() || rolesIn(pid).some((r) => S.roles.report_readers.includes(r)));
+const fmtDay = (d) => { const x = new Date(`${d}T00:00:00`); return isNaN(x) ? d : `${x.getMonth() + 1}/${x.getDate()}（${WEEKDAY[x.getDay()]}）`; };
+function reportCard() {
+  const r = S.report;
+  if (!r || r.pid !== S.projectId || !r.list) {
+    return `<section class="card"><h2>🗒️ 製作日報</h2><p class="empty">${r?.error ? '讀不到日報，請稍後再試' : '讀取中…'}</p></section>`;
+  }
+  const mine = r.list.find((x) => x.date === r.today);
+  const form = r.canWrite ? `<label class="f">今日進度（${fmtDay(r.today)}）<textarea id="rText" maxlength="2000" rows="5"
+      placeholder="今天完成了什麼">${esc(r.draft ?? mine?.text ?? '')}</textarea></label>
+    <div class="push-actions"><button class="primary" id="rSave" ${r.busy ? 'disabled' : ''}>${r.busy ? '送出中…' : mine ? '更新今天的日報' : '送出日報'}</button></div>`
+    : `<p class="lead">${mine ? '今天的日報已經交了。' : '今天的日報還沒交。'}日報由這個專案的製片經理填寫。</p>`;
+  const SHOW = 7;
+  const item = (x) => `<li><div class="row-head"><b>${esc(fmtDay(x.date))}</b><span class="t-meta">${esc(x.name)}${x.at ? `・${fmtTime(x.at)}` : ''}</span></div>
+    <div class="report-text">${esc(x.text).replace(/\n/g, '<br>')}</div></li>`;
+  const list = r.list.length ? `<ul class="reports">${r.list.slice(0, SHOW).map(item).join('')}</ul>
+    ${r.list.length > SHOW ? `<details><summary>更早的日報（${r.list.length - SHOW} 筆）</summary><ul class="reports">${r.list.slice(SHOW).map(item).join('')}</ul></details>` : ''}`
+    : '<p class="empty">還沒有日報。</p>';
+  return `<section class="card report-card"><h2>🗒️ 製作日報</h2>${form}${list}</section>`;
+}
+async function loadReport(pid) {
+  S.report = { pid, list: null };
+  try {
+    const d = await api.report_get(pid);
+    Object.assign(S.report, { today: d.today, canWrite: d.canWrite === 'yes',
+      list: (d.reports || []).map((x) => ({ ...x, text: safeDecode(x.text || ''), name: safeDecode(x.name || '') })) });
+  } catch (x) { if (handleApiError(x)) return; S.report.error = true; }
+  if (S.view === 'team') render();
+}
+async function saveReport() {
+  const r = S.report;
+  if (!r?.list || r.busy) return;
+  const text = $('#rText').value.trim();
+  if (!text) { toast('請先寫今天的進度'); return; }
+  r.draft = text; r.busy = true; render();
+  try {
+    const d = await api.report_save({ pid: r.pid, text, pname: (S.projects || []).find((x) => x.id === r.pid)?.name || '' });
+    toast(d.updated === 'yes' ? '已更新今天的日報' : '日報已送出');
+    await loadReport(r.pid);
+  } catch (x) {
+    r.busy = false;
+    if (!handleApiError(x)) { toast('沒有送出，請再試一次'); render(); }
+  }
 }
 
 // ---- LINE 進度推播（📣 專案推播）：該專案的製片人、導演可以設定；推給專案全體已核准成員 ----
@@ -820,6 +871,7 @@ function setFoot(v) {
 document.addEventListener('input', (e) => {
   if (e.target.id === 'fName') S.form.name = e.target.value;
   if (e.target.id === 'fNote') S.form.note = e.target.value;
+  if (e.target.id === 'rText' && S.report) S.report.draft = e.target.value;
 });
 document.addEventListener('change', async (e) => {
   if (e.target.id === 'fRole') S.form.role = e.target.value;
@@ -841,7 +893,7 @@ document.addEventListener('click', async (e) => {
   const folder = e.target.closest('[data-open]');
   if (folder) { e.preventDefault(); return openFolder(folder.dataset.open); }
   const ptab = e.target.closest('[data-project]');
-  if (ptab) { S.projectId = ptab.dataset.project; S.push = null; scrollTo(0, 0); return render(); }
+  if (ptab) { S.projectId = ptab.dataset.project; S.push = null; S.report = null; scrollTo(0, 0); return render(); }
   const tab = e.target.closest('[data-group]');
   if (tab) return go({ g: tab.dataset.group }, { replace: true });
   const fb = e.target.closest('[data-filter]');
@@ -857,6 +909,7 @@ document.addEventListener('click', async (e) => {
   if (t.id === 'saveTask' && !S.detail.busy) return saveTask();
   if (t.id === 'pSave') return savePush(false);
   if (t.id === 'pNow') return savePush(true);
+  if (t.id === 'rSave') return saveReport();
   if (t.dataset.setup) return setupProject(t.dataset.setup);
   if (t.dataset.review && !S.detail.busy) return reviewTask(t.dataset.review);
   if (t.dataset.act) return decide(t.closest('.applicant'), t.dataset.act);

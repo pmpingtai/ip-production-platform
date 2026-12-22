@@ -16,6 +16,8 @@
   "app_approvers": ["製片人", "製片經理"],
   "admin_only": ["監製", "製片人"],
   "push_setters": ["製片人", "導演"],
+  "report_writers": ["製片經理"],
+  "report_readers": ["監製", "製片人", "製片經理"],
   "menu_producer": ["製片人", "製片經理"],
   "menu_director": ["監製", "導演"],
   "rank": ["監製", "製片人", "製片經理", "導演"],

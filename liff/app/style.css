@@ -64,7 +64,7 @@ button { cursor: pointer; border: none; background: none; }
   font-size: 13px; font-weight: 600; white-space: nowrap;
 }
 .badge.pending { background: var(--s-review); }
-.badge.muted { background: var(--ink-3); }
+.badge.muted { background: var(--ink-3); color: #fff; }
 
 .project {
   width: 100%; padding: 8px 10px;

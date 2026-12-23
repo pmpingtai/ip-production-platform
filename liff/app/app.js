@@ -472,7 +472,7 @@ function pushCard() {
   const meta = [d.by && d.at ? `由 ${esc(d.by)} 於 ${fmtTime(d.at)} 設定` : null, d.last ? `上次推播 ${fmtTime(d.last)}` : '還沒推播過']
     .filter(Boolean).join('・');
   return `<section class="card push-card"><h2>📣 LINE 進度推播</h2>
-    <p class="lead">推給這個專案的所有成員：各職掌的件數，和上次推播相比「上次→現在」。</p>
+    <p class="lead">推給這個專案的所有成員：各組的件數，和上次推播相比「上次→現在」。</p>
     <label class="switch"><input type="checkbox" id="pDaily" ${d.daily ? 'checked' : ''}> 每日推播，每天
       <select id="pHour">${HOURS.map((h) => `<option value="${h}" ${h === d.hour ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
     <label class="switch"><input type="checkbox" id="pInstant" ${d.instant ? 'checked' : ''}> 即刻推播（測試用）：從 LINE 交件或審核改了狀態，就立刻推給全專案</label>

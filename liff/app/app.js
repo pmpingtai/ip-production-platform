@@ -136,6 +136,29 @@ const tiles = (items, cls = '') => `<div class="tiles ${cls}">${items.map(([labe
 
 // 「全部專案」時每項工作前面標出專案名稱
 const projectName = (pid) => (S.projects || []).find((p) => p.id === pid)?.name.replace(/^【(.+?)】.*$/, '$1') || '';
+// ---- 審核進度：誰擔任審核角色、這一輪誰已核准、卡在哪裡 ----
+// holders：{ 角色: [姓名] }；沒有人擔任的角色就沒有人能審
+const holdersIn = (pid) => (S.holders || {})[pid] || {};
+function reviewState(t, holders) {
+  const has = (r) => (holders[r] || []).length > 0;
+  const approved = t.status === '待審核' ? t.approved || [] : [];
+  const all = t.reviewAll ?? t.mode === 'and';
+  const waiting = all ? t.reviewers.filter((r) => !approved.includes(r)) : approved.length ? [] : t.reviewers;
+  // and：還沒核准的角色只要有一個沒人擔任就卡住；or：全部角色都沒人擔任才卡住
+  const stuck = all ? waiting.filter((r) => !has(r)) : t.reviewers.some(has) ? [] : t.reviewers;
+  return { all, approved, waiting, stuck };
+}
+const names = (holders, r) => (holders[r] || []).join('、');
+function reviewHint(t) {
+  if (t.status === '已核准') return '';
+  const h = holdersIn(t.projectId);
+  const s = reviewState(t, h);
+  if (s.stuck.length) return `<span class="t-stuck">⚠ 沒有人擔任${esc(s.stuck.join('、'))}，${t.status === '待審核' ? '目前無法審核' : '送審後會卡住'}</span>`;
+  if (t.status !== '待審核') return '';
+  const wait = s.waiting.map((r) => (names(h, r) ? `${r}（${names(h, r)}）` : r)).join(s.all ? '、' : ' 或 ');
+  return `<span class="t-wait">等：${esc(wait)}${s.approved.length ? `・已核准：${esc(s.approved.join('、'))}` : ''}</span>`;
+}
+
 function taskList(tasks, { showRole = false, today } = {}) {
   if (!tasks.length) return '<p class="empty">沒有項目</p>';
   const showProject = S.projectId === 'all';
@@ -143,7 +166,7 @@ function taskList(tasks, { showRole = false, today } = {}) {
     const late = t.due && t.due < today && t.status !== '已核准';
     const meta = [showProject ? projectName(t.projectId) : null, showRole ? t.role : null, t.workflow || t.stage, t.version]
       .filter(Boolean).join(' · ');
-    return `<li data-task="${esc(t.id)}" tabindex="0"><span class="t-name">${esc(t.name)}</span><span class="t-meta">${esc(meta)}</span>
+    return `<li data-task="${esc(t.id)}" tabindex="0"><span class="t-name">${esc(t.name)}</span><span class="t-meta">${esc(meta)}</span>${reviewHint(t)}
       <span class="t-side"><span class="chip" data-s="${esc(t.status)}">${esc(t.status)}</span><br>
       <small class="${late ? 'due-late' : 'muted'}">${fmtDate(t.due)}</small></span></li>`;
   }).join('')}</ul>`;
@@ -396,6 +419,8 @@ function renderTeam() {
         <p class="empty">請在 Notion 檢查「執行職掌」，要選專案角色表裡有的角色。</p>
         <ul class="tasks">${v.unmapped.map((t) => `<li><span class="t-name">${esc(t.name)}</span><span class="t-meta">目前：${esc(t.executor || '（空白）')}</span></li>`).join('')}</ul></details>`);
     }
+    const stuck = stuckCard(v.tasks);
+    if (stuck) html.splice(1, 0, stuck);
     if (canReport(S.projectId)) html.splice(1, 0, reportCard());
     if (canPush(S.projectId)) html.push(pushCard());
   }
@@ -404,6 +429,20 @@ function renderTeam() {
   setFoot(v);
   if (S.group === '全部' && canPush(S.projectId) && S.push?.pid !== S.projectId) loadPush(S.projectId);
   if (S.group === '全部' && canReport(S.projectId) && S.report?.pid !== S.projectId) loadReport(S.projectId);
+}
+
+// ---- 卡住的審核：審核角色沒有人擔任的工作（還沒核准的才算），依角色列出件數 ----
+function stuckCard(tasks) {
+  const byRole = new Map();
+  for (const t of tasks) {
+    if (t.status === '已核准') continue;
+    for (const r of reviewState(t, holdersIn(t.projectId)).stuck) byRole.set(r, (byRole.get(r) || 0) + 1);
+  }
+  if (!byRole.size) return '';
+  const total = tasks.filter((t) => t.status !== '已核准' && reviewState(t, holdersIn(t.projectId)).stuck.length).length;
+  return `<section class="card stuck-card"><h2>⚠ 有 ${total} 項工作沒有人能審核</h2>
+    <p class="muted">下面這些審核角色目前沒有人擔任，送審後會一直停在待審核。請擔任的人從 LINE「加入團隊成員」申請。</p>
+    <ul>${[...byRole].sort((a, b) => b[1] - a[1]).map(([r, n]) => `<li><b>${esc(r)}</b><span>${n} 項</span></li>`).join('')}</ul></section>`;
 }
 
 // ---- 製作日報（🗒️ 製作日報）：該專案的製片經理每天填一筆；監製、製片人、製片經理可以看 ----
@@ -569,6 +608,7 @@ function parseDetail(r) {
     // reviewers／mode：審核職掌的角色與 and（全部都要核准）或 or（任一位）；approved：and 審核這一輪已核准的角色
     id: r.id, own: r.own === 'yes', canReview: r.canReview === 'yes', reviewerRole: r.reviewer || '',
     reviewers: r.reviewers || [], mode: r.mode || 'or', approved: r.approved || [], myReview: (r.myReview || []).join('、'),
+    holders: r.holders || {},
     name: plain(p['任務名稱']), stage: plain(p['階段']), workflow: plain(p['工作流程']), check: plain(p['查核點']),
     executor: (Array.isArray(p['執行職掌']) ? p['執行職掌'].map((x) => x?.name).filter((n) => n && !['or', 'and'].includes(n)).map(S.rm.canon).join('、')
       : plain(p['執行職掌'])), status: plain(p['狀態']) || '尚未開始', version: plain(p['版本號']),
@@ -630,6 +670,39 @@ function rounds(logs) {
     const result = (last.action === '核准' && last.status) || { 核准: '已核准', 退回: '退回修改', 送審: '待審核' }[last.action] || '製作中';
     return { version, items, result };
   });
+}
+
+// 「審核進度」：審核規則，以及每個審核角色現在的狀況（已核准／等待中／沒有人擔任）
+function approvalCard(t) {
+  const h = t.holders;
+  const s = reviewState(t, h);
+  // 這一輪的核准紀錄（最後一次送審之後、同一版本）：角色 → 姓名、時間
+  const since = Date.parse(t.submittedAt) || 0;
+  const by = new Map();
+  if (['待審核', '已核准'].includes(t.status)) {
+    for (const l of t.logs) {
+      if (l.action !== '核准' || (t.version && l.version !== t.version) || (Date.parse(l.time) || 0) < since) continue;
+      for (const r of l.role.split('、')) if (r && !by.has(S.rm.canon(r))) by.set(S.rm.canon(r), l);
+    }
+  }
+  const done = t.status === '已核准' ? [...by.keys()] : s.approved;
+  const rows = t.reviewers.map((r) => {
+    const who = names(h, r);
+    const log = by.get(r);
+    if (done.includes(r)) return `<li class="ok"><span class="ic">✓</span><span><b>${esc(r)}</b> 已核准
+      <small>${esc(log ? `${log.name}・${fmtTime(log.time)}` : who)}</small></span></li>`;
+    if (!s.all && done.length) return `<li class="skip"><span class="ic">－</span><span><b>${esc(r)}</b>
+      <small>任一位核准即可，不用再審</small></span></li>`;
+    if (!who) return `<li class="stuck"><span class="ic">⚠</span><span><b>${esc(r)}</b>
+      <small>目前沒有人擔任這個角色，${s.all || s.stuck.length ? '這項工作會卡住。' : '由其他審核角色審即可。'}請擔任的人從 LINE 申請。</small></span></li>`;
+    const pending = t.status === '待審核';
+    return `<li class="${pending ? 'wait' : ''}"><span class="ic">${pending ? '⏳' : '・'}</span><span><b>${esc(r)}</b>${pending ? ' 等待審核' : ''}
+      <small>${esc(who)}</small></span></li>`;
+  }).join('');
+  const rule = s.all ? '全部都要核准（and）' : t.reviewers.length > 1 ? '任一位核准即可（or）' : '由這個角色核准';
+  const note = t.status === '待審核' ? '' : t.status === '已核准' ? ''
+    : `<p class="muted">${t.status === '退回修改' ? '重新送審後' : '送審後'}，由下面的角色審核${s.all ? '，每一位都要核准' : ''}。</p>`;
+  return `<section class="card"><h2>審核進度</h2><span class="rule-tag">${rule}</span>${note}<ul class="rv-rows">${rows}</ul></section>`;
 }
 
 // 最上方「目前進度」：用一句話說明現在輪到誰、要做什麼；送審時把上一版的審核意見和這一版的說明放在一起
@@ -694,7 +767,7 @@ function renderTask() {
     <p class="lead">${esc([t.stage, t.workflow, t.executor].filter(Boolean).join(' · '))}</p>
     <dl><dt>預計交付</dt><dd>${fmtDate(t.due)}</dd></dl>
     ${t.check ? `<p class="check">${esc(t.check)}</p>` : ''}
-  </section>`, statusCard(t)];
+  </section>`, statusCard(t), approvalCard(t)];
   html.push(`<section class="card"><h2>目前交付${t.version ? `・${esc(t.version)}` : ''}</h2>${current || '<p class="empty">還沒有交付檔案或連結</p>'}</section>`);
   if (canReview) {
     html.push(`<section class="card review-card"><h2>審核 ${esc(t.version)}</h2>
@@ -1010,6 +1083,7 @@ async function loadTasks() {
   const r = await api.tasks();
   // 總監的回應裡，不屬於自己角色的資料列欄位是空的（見 tools/make_blueprints.py 的 to_json）
   S.tasks = r.tasks.filter((t) => t && t.id).map((t) => normalizeTask(t, S.rm.canon));
+  S.holders = r.holders || {};
   // 專案資料庫已沒有專案狀態欄位（2026-10-31），只列出有任務的專案，任務多的排前面
   S.allProjects = r.projects.map(normalizeProject);
   const count = new Map();

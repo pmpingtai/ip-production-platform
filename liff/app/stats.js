@@ -33,6 +33,8 @@ export function normalizeTask(record, canon) {
     executor: executors.join('、') || null,
     reviewers: rv.roles.length ? rv.roles : ['製片人'],
     reviewAll: rv.all,
+    // 本輪已核准：系統在每次核准時寫入、送審時清空（只有待審核時有意義）
+    approved: splitRoles(text(p['本輪已核准']), canon).roles,
     status: text(p['狀態']) || '尚未開始',
     due: (p['預計交付日']?.start || '').slice(0, 10) || null,
     version: text(p['版本號']) || null,

@@ -133,6 +133,26 @@ button.stage { display: block; width: 100%; text-align: left; padding: 2px 0; }
 .t-meta { grid-column: 1; font-size: 12px; color: var(--ink-3); }
 .t-side { grid-row: 1 / span 2; grid-column: 2; align-self: center; text-align: right; }
 .due-late { color: var(--s-returned); font-weight: 600; }
+.t-wait { grid-column: 1; font-size: 12.5px; color: var(--s-review); font-weight: 500; }
+.t-stuck { grid-column: 1; font-size: 12.5px; color: var(--s-returned); font-weight: 700; }
+/* 審核進度卡：每個審核角色一行，看得出誰核准了、在等誰、哪個角色沒人擔任 */
+.rule-tag { display: inline-block; font-size: 13px; font-weight: 700; border-radius: 8px; padding: 2px 10px; margin-bottom: 6px;
+  background: var(--accent-bg); color: var(--accent); }
+.rv-rows { list-style: none; display: grid; gap: 8px; margin-top: 6px; }
+.rv-rows li { display: grid; grid-template-columns: 26px 1fr; gap: 0 8px; align-items: start; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--line); }
+.rv-rows .ic { font-size: 16px; line-height: 1.5; text-align: center; }
+.rv-rows b { font-size: 15px; }
+.rv-rows small { display: block; font-size: 12.5px; color: var(--ink-3); }
+.rv-rows li.ok { border-color: var(--s-done); }
+.rv-rows li.ok small { color: var(--s-done); }
+.rv-rows li.wait { border-color: var(--s-review); }
+.rv-rows li.stuck { border-color: var(--s-returned); background: color-mix(in srgb, var(--s-returned) 8%, transparent); }
+.rv-rows li.stuck small { color: var(--s-returned); font-weight: 600; }
+.rv-rows li.skip { opacity: .55; }
+.stuck-card h2 { color: var(--s-returned); }
+.stuck-card ul { list-style: none; display: grid; gap: 6px; margin: 8px 0; }
+.stuck-card li { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
 
 .chip { display: inline-block; font-size: 12px; border-radius: 999px; padding: 1px 8px; color: #fff; white-space: nowrap; }
 .chip[data-s="尚未開始"] { background: var(--s-todo); }

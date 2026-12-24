@@ -285,6 +285,7 @@ details.round .log { margin-top: 8px; padding-left: 4px; }
 .setup-list li { align-items: center; }
 #npSend { margin-top: 12px; }
 
-/* 專案標籤（參與兩個以上專案時）：全部專案＋各專案 */
-.ptabs { margin-bottom: 6px; }
-.ptabs button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* 最上面一行的下拉選單。團隊進度：專案（較寬）、組別；我的工作：身分。字級 16px 以上，手機點開時畫面才不會自動放大 */
+.ptabs { gap: 8px; }
+.ptabs select { flex: 3 1 0; min-width: 0; font-size: 16px; text-overflow: ellipsis; }
+.ptabs select + select { flex-grow: 2; }

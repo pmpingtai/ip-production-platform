@@ -244,7 +244,6 @@ function blocked(title, text) {
 
 // 團隊進度只列我管理的專案（監製、製片人、製片經理、導演；平台管理者全部）；我的工作列我有角色的專案
 const visibleProjects = () => (S.projects || []).filter((p) => (S.view === 'team' ? managesIn(p.id) : rolesIn(p.id).length));
-// 專案標籤：參與兩個以上專案時出現「全部專案」＋各專案，「全部專案」看總工作量，其他看個別專案
 // 決定正在看哪個專案。團隊進度：上次選的，沒有就第一個；我的工作：選了身分就看那個專案，否則看我參與的全部
 function settleProject() {
   const list = visibleProjects();
@@ -256,18 +255,35 @@ function settleProject() {
   if (!list.some((p) => p.id === S.teamPid) && !(S.teamPid === 'all' && list.length > 1)) S.teamPid = list[0]?.id ?? null;
   S.projectId = S.teamPid;
 }
+// 最上面一行的下拉選單（團隊進度：專案＋組別；我的工作：身分）
+const pickBox = (id, label, items) => `<select id="${id}" class="project" aria-label="${label}">${
+  items.map(([v, text]) => `<option value="${esc(v)}">${esc(text)}</option>`).join('')}</select>`;
+function fillPicks(html) {
+  const nav = $('#ptabs');
+  // 內容沒變就不重畫，背景更新資料時才不會把打開的選單關掉
+  if (nav.dataset.html !== html) { nav.innerHTML = html; nav.dataset.html = html; }
+  nav.hidden = false;
+}
 function renderProjectSelect() {
   settleProject();
   const list = visibleProjects();
-  const nav = $('#ptabs');
-  nav.hidden = S.view !== 'team' || list.length < 2;
-  if (nav.hidden) return;
-  // 專案放前面，「全部專案」放最後：平常只讀一個專案，要看總量才讀全部
-  nav.innerHTML = [...list.map((p) => [p.id, `${projectName(p.id) || '專案'}${isClosed(p) ? '（已結案）' : ''}`]), ['all', '全部專案']]
-    .map(([id, text]) => `<button data-project="${esc(id)}" aria-pressed="${id === S.projectId}">${esc(text)}</button>`).join('');
-  // 專案多時，把選到的標籤捲進畫面
-  const on = nav.querySelector('[aria-pressed="true"]');
-  if (on) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - 20;
+  if (S.view === 'work') {
+    // 有兩個以上身分（專案＋職稱）時可以切換：全部身分，或只看某個專案的某個職稱
+    const mine = identities();
+    if (mine.length < 2) return;
+    fillPicks(pickBox('tGroup', '選擇身分', ['全部', ...mine].map((g) => [g, g === '全部' ? '全部身分' : identityText(g)])));
+    $('#tGroup').value = S.group;
+    return;
+  }
+  if (S.view !== 'team' || !S.projectId) return;
+  // 團隊進度：專案、組別兩個下拉選單排成一行。「全部專案」放最後：平常只讀一個專案，要看總量才讀全部
+  const groups = ['全部', ...S.rm.groups];
+  if (!groups.includes(S.group)) S.group = '全部';
+  const projects = [...list.map((p) => [p.id, `${projectName(p.id) || '專案'}${isClosed(p) ? '（已結案）' : ''}`]),
+    ...(list.length > 1 ? [['all', '全部專案']] : [])];
+  fillPicks(pickBox('tProject', '選擇專案', projects) + pickBox('tGroup', '選擇組別', groups.map((g) => [g, g === '全部' ? '全部組別' : g])));
+  $('#tProject').value = S.projectId;
+  $('#tGroup').value = S.group;
 }
 // 「全部」只算還沒結案的專案；全都結案了才列結案的
 const isClosed = (p) => p.status === '已結案';
@@ -327,14 +343,6 @@ const statusTiles = (s) => tiles([
 
 // ---- 我的工作（2026-11-02 起併入原本的我的進度）：上方看整體進度與六格數字，下方是要處理的工作 ----
 function renderWork() {
-  // 有兩個以上身分（專案＋職稱）時，上方的切換取代專案標籤：全部身分，或只看某個專案的某個職稱
-  const mine = identities();
-  if (mine.length > 1) {
-    $('#ptabs').hidden = true;
-    $('#tabs').innerHTML = ['全部', ...mine].map((g) => `<button data-group="${esc(g)}" aria-pressed="${g === S.group}">${
-      esc(g === '全部' ? '全部身分' : identityText(g))}</button>`).join('');
-    $('#tabs').hidden = false;
-  }
   $('#badge').textContent = badgeText();
   const picked = S.group === '全部' ? null : splitIdentity(S.group);
   const only = (roles) => (picked ? roles.filter((r) => r === picked.role) : roles);
@@ -410,10 +418,6 @@ const normalizeLink = (r) => {
 };
 // ---- 團隊進度 ----
 function renderTeam() {
-  const groups = ['全部', ...S.rm.groups];
-  if (!groups.includes(S.group)) S.group = '全部';
-  $('#tabs').innerHTML = groups.map((g) => `<button data-group="${esc(g)}" aria-pressed="${g === S.group}">${esc(g)}</button>`).join('');
-  $('#tabs').hidden = false;
   const v = buildTeam({ tasks: S.tasks, rm: S.rm, projectId: S.projectId, projects: scopeIds(), group: S.group });
   // 團隊進度點數字：留在團隊進度，用目前的組別篩選
   if (S.filter) {
@@ -1018,6 +1022,8 @@ document.addEventListener('change', async (e) => {
   if (e.target.id === 'fRole') S.form.role = e.target.value;
   if (e.target.id === 'fProject') S.form.project = e.target.value;
   if (e.target.id === 'project') { S.cloudPid = e.target.value; render(); }
+  if (e.target.id === 'tProject') { pickTeam(e.target.value); S.push = null; S.report = null; return show(history.state); }
+  if (e.target.id === 'tGroup') return go({ g: e.target.value }, { replace: true });
   if (e.target.id === 'sFile' && e.target.files[0]) {
     // 換畫面前先記下其他欄位，重畫後才不會被清掉
     const keep = { status: $('#sStatus').value, link: $('#sLink').value, note: $('#sNote').value };
@@ -1033,10 +1039,6 @@ document.addEventListener('click', async (e) => {
   if (link) { e.preventDefault(); return go({ v: new URLSearchParams(link.getAttribute('href')).get('v'), f: null }); }
   const folder = e.target.closest('[data-open]');
   if (folder) { e.preventDefault(); return openFolder(folder.dataset.open); }
-  const ptab = e.target.closest('[data-project]');
-  if (ptab) { pickTeam(ptab.dataset.project); S.push = null; S.report = null; return show(history.state); }
-  const tab = e.target.closest('[data-group]');
-  if (tab) return go({ g: tab.dataset.group }, { replace: true });
   const fb = e.target.closest('[data-filter]');
   if (fb) return applyFilter(fb.dataset.filter);
   const item = e.target.closest('[data-task]');

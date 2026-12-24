@@ -36,6 +36,12 @@ async function post(fields) {
   return data;
 }
 let api = {
+  // 打開頁面：身分、專案清單、這一頁的資料一次讀完；v 是畫面，pid 是要看的專案
+  open: async (f) => {
+    const r = await post({ a: 'open', ...f });
+    for (const k of ['name', 'line']) r.me[k] = safeDecode(r.me[k] || '');
+    return r;
+  },
   me: () => post({ a: 'me' }),
   projects: () => post({ a: 'projects' }),
   apply: (f) => post({ a: 'apply', ...f }),
@@ -45,6 +51,7 @@ let api = {
   push_set: (f) => post({ a: 'push_set', ...f }),
   push_now: (pid) => post({ a: 'push_now', pid }),
   setup: (pid, pname) => post({ a: 'setup', pid, pname }),
+  project_new: (name) => post({ a: 'project_new', name }),
   report_get: (pid) => post({ a: 'report_get', pid }),
   report_save: (f) => post({ a: 'report_save', ...f }),
   pending: () => post({ a: 'pending' }),
@@ -63,7 +70,9 @@ const askedView = params.get('v') === 'progress' ? 'work' : params.get('v');
 const S = {
   view: VIEWS.includes(askedView) ? askedView : null,
   roles: null, rm: null,
-  me: null, tasks: null, projects: null, projectId: null, group: '全部',
+  me: null, tasks: [], projects: null, projectId: null, group: '全部',
+  // loaded：已經讀過工作的專案；teamPid：團隊進度正在看的專案；stale：專案清單過期，下次要重讀
+  loaded: new Set(), teamPid: null, stale: false,
   // 從進度頁點數字帶過來的篩選（見 stats.js 的 filterTasks）
   filter: params.get('f') || null,
   pending: null, applyProjects: null, links: null, form: { name: '', project: '', role: '', note: '' }, busy: false,
@@ -221,9 +230,10 @@ function render() {
   if (S.view === 'team' && !isManager()) return blocked('沒有權限', `團隊進度只開放給${S.roles.see_all.join('、')}。`);
   if (S.view === 'task') return renderTask();
   if (S.view === 'cloud') return renderCloud();
-  if (!S.tasks) { $('#app').innerHTML = '<p class="blocked">讀取任務中…</p>'; return; }
   renderProjectSelect();
+  if (!S.projectId && S.view === 'team' && isAdmin()) { $('#app').innerHTML = newProjectCard() + setupCard(); return; }
   if (!S.projectId) return blocked('目前沒有專案', S.view === 'team' ? `你還沒有擔任任何專案的${S.roles.see_all.join('、')}。` : '你參與的專案目前沒有任務。');
+  if (!isLoaded()) { $('#app').innerHTML = '<p class="blocked">讀取任務中…</p>'; return; }
   if (S.view === 'team') return renderTeam();
   return renderWork();
 }
@@ -235,16 +245,35 @@ function blocked(title, text) {
 // 團隊進度只列我管理的專案（監製、製片人、製片經理、導演；平台管理者全部）；我的工作列我有角色的專案
 const visibleProjects = () => (S.projects || []).filter((p) => (S.view === 'team' ? managesIn(p.id) : rolesIn(p.id).length));
 // 專案標籤：參與兩個以上專案時出現「全部專案」＋各專案，「全部專案」看總工作量，其他看個別專案
-function renderProjectSelect() {
+// 決定正在看哪個專案。團隊進度：上次選的，沒有就第一個；我的工作：選了身分就看那個專案，否則看我參與的全部
+function settleProject() {
   const list = visibleProjects();
-  const ids = [...(list.length > 1 ? ['all'] : []), ...list.map((p) => p.id)];
-  if (!ids.includes(S.projectId)) S.projectId = ids[0] ?? null;
-  const nav = $('#ptabs');
-  nav.innerHTML = list.length > 1 ? ids.map((id) => `<button data-project="${esc(id)}" aria-pressed="${id === S.projectId}">${
-    esc(id === 'all' ? '全部專案' : projectName(id) || '專案')}</button>`).join('') : '';
-  nav.hidden = list.length < 2;
+  if (S.view === 'work') {
+    if (!identities().includes(S.group)) S.group = '全部';
+    S.projectId = S.group !== '全部' ? splitIdentity(S.group).pid : list.length > 1 ? 'all' : list[0]?.id ?? null;
+    return;
+  }
+  if (!list.some((p) => p.id === S.teamPid) && !(S.teamPid === 'all' && list.length > 1)) S.teamPid = list[0]?.id ?? null;
+  S.projectId = S.teamPid;
 }
-const scopeIds = () => (S.projectId === 'all' ? visibleProjects().map((p) => p.id) : [S.projectId]);
+function renderProjectSelect() {
+  settleProject();
+  const list = visibleProjects();
+  const nav = $('#ptabs');
+  nav.hidden = S.view !== 'team' || list.length < 2;
+  if (nav.hidden) return;
+  // 專案放前面，「全部專案」放最後：平常只讀一個專案，要看總量才讀全部
+  nav.innerHTML = [...list.map((p) => [p.id, `${projectName(p.id) || '專案'}${isClosed(p) ? '（已結案）' : ''}`]), ['all', '全部專案']]
+    .map(([id, text]) => `<button data-project="${esc(id)}" aria-pressed="${id === S.projectId}">${esc(text)}</button>`).join('');
+  // 專案多時，把選到的標籤捲進畫面
+  const on = nav.querySelector('[aria-pressed="true"]');
+  if (on) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - 20;
+}
+// 「全部」只算還沒結案的專案；全都結案了才列結案的
+const isClosed = (p) => p.status === '已結案';
+const running = (list) => (list.some((p) => !isClosed(p)) ? list.filter((p) => !isClosed(p)) : list);
+const scopeIds = () => (S.projectId === 'all' ? running(visibleProjects()).map((p) => p.id) : S.projectId ? [S.projectId] : []);
+const isLoaded = () => scopeIds().every((id) => S.loaded.has(id));
 const roleText = (pid) => rolesIn(pid).join('、');
 
 // ---- 加入團隊成員 ----
@@ -300,7 +329,6 @@ const statusTiles = (s) => tiles([
 function renderWork() {
   // 有兩個以上身分（專案＋職稱）時，上方的切換取代專案標籤：全部身分，或只看某個專案的某個職稱
   const mine = identities();
-  if (!mine.includes(S.group)) S.group = '全部';
   if (mine.length > 1) {
     $('#ptabs').hidden = true;
     $('#tabs').innerHTML = ['全部', ...mine].map((g) => `<button data-group="${esc(g)}" aria-pressed="${g === S.group}">${
@@ -309,8 +337,6 @@ function renderWork() {
   }
   $('#badge').textContent = badgeText();
   const picked = S.group === '全部' ? null : splitIdentity(S.group);
-  if (picked) S.projectId = picked.pid;
-  else if (mine.length > 1 && new Set(mine.map((g) => splitIdentity(g).pid)).size > 1) S.projectId = 'all';
   const only = (roles) => (picked ? roles.filter((r) => r === picked.role) : roles);
   const v = buildMine({ tasks: S.tasks, roles: only(rolesIn(S.projectId)), rolesFor: (pid) => only(rolesIn(pid)),
     projectId: S.projectId });
@@ -382,11 +408,6 @@ const normalizeLink = (r) => {
   const text = (v) => (Array.isArray(v) ? v.map((x) => x.plain_text ?? '').join('') : v || '');
   return { name: text(p['名稱']) || '資料夾', url: p['雲端連結'] || '', pid: plainId(p['專案']?.[0]?.id), order: p['排序'] ?? 99 };
 };
-async function loadLinks() {
-  const r = await api.links();
-  S.links = (r.links || []).filter((l) => l && l.id).map(normalizeLink).sort((a, b) => a.order - b.order);
-}
-
 // ---- 團隊進度 ----
 function renderTeam() {
   const groups = ['全部', ...S.rm.groups];
@@ -424,7 +445,7 @@ function renderTeam() {
     if (canReport(S.projectId)) html.splice(1, 0, reportCard());
     if (canPush(S.projectId)) html.push(pushCard());
   }
-  if (isAdmin()) html.push(setupCard());
+  if (isAdmin()) { html.unshift(newProjectCard()); html.push(setupCard()); }
   $('#app').innerHTML = html.join('');
   setFoot(v);
   if (S.group === '全部' && canPush(S.projectId) && S.push?.pid !== S.projectId) loadPush(S.projectId);
@@ -466,13 +487,12 @@ function reportCard() {
     : '<p class="empty">還沒有日報。</p>';
   return `<section class="card report-card"><h2>🗒️ 製作日報</h2>${form}${list}</section>`;
 }
+const parseReport = (pid, d) => ({ pid, today: d.today, canWrite: d.canWrite === 'yes',
+  list: (d.reports || []).map((x) => ({ ...x, text: safeDecode(x.text || ''), name: safeDecode(x.name || '') })) });
 async function loadReport(pid) {
   S.report = { pid, list: null };
-  try {
-    const d = await api.report_get(pid);
-    Object.assign(S.report, { today: d.today, canWrite: d.canWrite === 'yes',
-      list: (d.reports || []).map((x) => ({ ...x, text: safeDecode(x.text || ''), name: safeDecode(x.name || '') })) });
-  } catch (x) { if (handleApiError(x)) return; S.report.error = true; }
+  try { S.report = parseReport(pid, await api.report_get(pid)); }
+  catch (x) { if (handleApiError(x)) return; S.report.error = true; }
   if (S.view === 'team') render();
 }
 async function saveReport() {
@@ -544,13 +564,52 @@ async function savePush(now) {
 
 // ---- 建立專案工作（平台管理者）：多專案任務總管理裡「進行中」但還沒有任務的專案，從範本任務複製一份 ----
 function setupCard() {
-  const has = new Set((S.tasks || []).map((t) => t.projectId));
-  const todo = (S.allProjects || []).filter((p) => p.status === '進行中' && !has.has(p.id));
+  const todo = (S.projects || []).filter((p) => p.id === S.projectId && p.status === '進行中' && S.loaded.has(p.id)
+    && !S.tasks.some((t) => t.projectId === p.id) && p.id !== NEW_PROJECT.making?.id);
   if (!todo.length) return '';
   return `<section class="card"><h2>🎬 建立專案工作</h2>
-    <p class="lead">這些專案還沒有任務。按下後會從「動畫專案範本任務」複製全部任務（目前 93 項），並建好 IP 資料庫七個分類與推播設定（關閉）。</p>
+    <p class="lead">這個專案還沒有任務。按下後會從「動畫專案範本任務」複製全部任務（目前 93 項），並建好 IP 資料庫七個分類與推播設定（關閉）。</p>
     <ul class="tasks setup-list">${todo.map((p) => `<li><span class="t-name">${esc(p.name)}</span>
       <button class="primary small" data-setup="${p.id}" ${S.setupBusy ? 'disabled' : ''}>${S.setupBusy === p.id ? '建立中…' : '建立專案工作'}</button></li>`).join('')}</ul></section>`;
+}
+// ---- 開新專案（平台管理者）：輸入名稱就建立專案，工作在背景複製，完成後 LINE 會通知 ----
+const NEW_PROJECT = { open: false, name: '', busy: false, making: null };
+function newProjectCard() {
+  const n = NEW_PROJECT;
+  if (n.making) return `<section class="card"><h2>🎬 正在建立「${esc(n.making.name)}」</h2>
+    <p class="lead">約需 1～2 分鐘，完成後 LINE 會通知你。可以先離開這個頁面，不用再按一次。</p></section>`;
+  return `<details class="card" id="newProject" ${n.open ? 'open' : ''}><summary>🎬 開新專案</summary>
+    <label class="f">專案名稱 <b>*</b><input id="npName" value="${esc(n.name)}" maxlength="60" autocomplete="off" ${n.busy ? 'disabled' : ''}></label>
+    <p class="empty">會自動建立全部工作、七個雲端資料夾分類與推播設定（關閉）。建立後，成員就能申請這個專案的角色。</p>
+    <button class="primary" id="npSend" ${n.busy ? 'disabled' : ''}>${n.busy ? '建立中…' : '建立專案'}</button></details>`;
+}
+async function createProject() {
+  const n = NEW_PROJECT;
+  if (n.busy || n.making) return;
+  n.name = $('#npName').value;   // 直接讀畫面上的值，手機輸入法不一定會觸發 input
+  const name = n.name.trim();
+  if (!name) return toast('請填寫專案名稱');
+  const count = (S.allProjects || []).filter((p) => p.status === '進行中').length;
+  if (!confirm(`開新專案「${name}」？\n目前進行中的專案有 ${count} 個。`)) return;
+  n.busy = true; render();
+  try {
+    const r = await api.project_new(name);
+    Object.assign(n, { busy: false, open: false, name: '', making: { id: plainId(r.id), name } });
+    render(); scrollTo(0, 0);
+    setTimeout(finishProject, 90000);
+  } catch (x) {
+    n.busy = false;
+    if (!handleApiError(x)) { toast(x.code === 'same_name' ? '已經有同名的專案，請換一個名稱' : '沒有建立成功。請先重新整理，確認專案有沒有出現再試'); render(); }
+  }
+}
+// 時間到就重新讀取，直接切到新專案；人在別的畫面時不打擾
+async function finishProject() {
+  const id = NEW_PROJECT.making?.id;
+  NEW_PROJECT.making = null;
+  S.stale = true;
+  if (S.view !== 'team') return;
+  try { applyOpen(await api.open({ v: 'team', pid: id })); pickTeam(id); S.stale = false; } catch { /* 下次打開再讀 */ }
+  render();
 }
 async function setupProject(pid) {
   const p = (S.allProjects || []).find((x) => x.id === pid);
@@ -559,7 +618,12 @@ async function setupProject(pid) {
   try {
     await api.setup(pid, p.name);
     toast('正在建立，約一分鐘後重新整理就會看到任務');
-    setTimeout(async () => { S.setupBusy = null; try { await loadTasks(); } catch { /* 下次打開再讀 */ } render(); }, 60000);
+    setTimeout(async () => {
+      S.setupBusy = null; S.loaded.delete(pid);
+      if (S.view !== 'team') return;
+      try { await ensureTasks(); } catch { /* 下次打開再讀 */ }
+      render();
+    }, 60000);
   } catch (x) {
     S.setupBusy = null;
     if (!handleApiError(x)) { toast(x.code === 'exists' ? '這個專案已經有任務了' : '建立失敗，請再試一次'); render(); }
@@ -832,12 +896,13 @@ async function show(s) {
     if (s.v === 'join' || !isMember()) { await loadApplyProjects(); render(); return; }
     // 核准團隊成員：申請要先知道專案名稱，所以和任務一起讀
     if (s.v === 'approve' && isApprover()) {
-      if (!S.tasks) await loadTasks();
-      S.pending = parseApps((await api.pending()).apps); render(); return;
+      // 剛打開頁面時已經一起讀好了，不用再讀一次
+      if (!S.freshApps) applyOpen(await api.open({ v: 'approve' }));
+      S.freshApps = false; render(); return;
     }
-    if (s.v === 'cloud' && !S.links) { await Promise.all([loadLinks(), loadApplyProjects()]); render(); return; }
+    if (s.v === 'cloud' && !S.links) { applyOpen(await api.open({ v: 'cloud' })); render(); return; }
     // 交件或審核後清單會清空，回到清單時重新讀取
-    if (['work', 'progress', 'team'].includes(s.v) && !S.tasks) { await loadTasks(); render(); }
+    if (['work', 'progress', 'team'].includes(s.v) && await ensureTasks()) render();
   } catch (x) {
     if (!handleApiError(x)) blocked('暫時無法讀取', '請稍後再試。');
   }
@@ -904,7 +969,7 @@ async function saveTask() {
   try {
     await api.save(f);
     toast(f.status === '待審核' ? '已送審，審核者可在團隊進度看到' : '已儲存');
-    S.tasks = null;   // 回到清單時重新讀取
+    S.loaded.clear();   // 回到清單時重新讀取
     await openTask(d.id);
   } catch (x) {
     d.busy = false;
@@ -925,7 +990,7 @@ async function reviewTask(decision) {
     const r = await api.review(d.id, decision, comment);
     toast(decision !== 'approve' ? '已退回，成員可在我的工作看到審核意見'
       : r.result === '待審核' ? `已核准，還要等 ${(r.waiting || []).join('、')} 核准` : '已核准');
-    S.tasks = null;
+    S.loaded.clear();
     await openTask(d.id);
   } catch (x) {
     d.busy = false;
@@ -946,6 +1011,9 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'fNote') S.form.note = e.target.value;
   if (e.target.id === 'rText' && S.report) S.report.draft = e.target.value;
 });
+// 開新專案：畫面重畫時保留展開狀態與打到一半的名稱（toggle 不會往上傳，要用 capture）
+document.addEventListener('toggle', (e) => { if (e.target.id === 'newProject') NEW_PROJECT.open = e.target.open; }, true);
+document.addEventListener('input', (e) => { if (e.target.id === 'npName') NEW_PROJECT.name = e.target.value; });
 document.addEventListener('change', async (e) => {
   if (e.target.id === 'fRole') S.form.role = e.target.value;
   if (e.target.id === 'fProject') S.form.project = e.target.value;
@@ -966,7 +1034,7 @@ document.addEventListener('click', async (e) => {
   const folder = e.target.closest('[data-open]');
   if (folder) { e.preventDefault(); return openFolder(folder.dataset.open); }
   const ptab = e.target.closest('[data-project]');
-  if (ptab) { S.projectId = ptab.dataset.project; S.push = null; S.report = null; scrollTo(0, 0); return render(); }
+  if (ptab) { pickTeam(ptab.dataset.project); S.push = null; S.report = null; return show(history.state); }
   const tab = e.target.closest('[data-group]');
   if (tab) return go({ g: tab.dataset.group }, { replace: true });
   const fb = e.target.closest('[data-filter]');
@@ -983,6 +1051,7 @@ document.addEventListener('click', async (e) => {
   if (t.id === 'pSave') return savePush(false);
   if (t.id === 'pNow') return savePush(true);
   if (t.id === 'rSave') return saveReport();
+  if (t.id === 'npSend') return createProject();
   if (t.dataset.setup) return setupProject(t.dataset.setup);
   if (t.dataset.review && !S.detail.busy) return reviewTask(t.dataset.review);
   if (t.dataset.act) return decide(t.closest('.applicant'), t.dataset.act);
@@ -1079,25 +1148,45 @@ function parseApps(results) {
   }).filter((a) => isAdmin() || (rolesIn(a.pid).some((r) => S.roles.app_approvers.includes(r)) && !S.roles.admin_only.includes(S.rm.canon(a.role))));
 }
 
-async function loadTasks() {
-  const r = await api.tasks();
-  // 總監的回應裡，不屬於自己角色的資料列欄位是空的（見 tools/make_blueprints.py 的 to_json）
-  S.tasks = r.tasks.filter((t) => t && t.id).map((t) => normalizeTask(t, S.rm.canon));
-  S.holders = r.holders || {};
-  // 專案資料庫已沒有專案狀態欄位（2026-10-31），只列出有任務的專案，任務多的排前面
+// 記住上次在團隊進度看的專案，下次打開直接讀那一個（只記專案編號）
+const lastTeam = () => { try { return localStorage.getItem('teamPid') || ''; } catch { return ''; } };
+function pickTeam(pid) {
+  S.teamPid = pid;
+  try { localStorage.setItem('teamPid', pid); } catch { /* 不能存就每次用預設 */ }
+}
+// 把一次讀回的資料放進狀態；工作依專案存放，看過的專案切回來不用重讀
+function applyOpen(r) {
+  S.me = withAssign(r.me);
   S.allProjects = r.projects.map(normalizeProject);
-  const count = new Map();
-  for (const t of S.tasks) if (t.projectId) count.set(t.projectId, (count.get(t.projectId) || 0) + 1);
-  S.projects = S.allProjects.filter((p) => count.has(p.id))
-    .sort((a, b) => count.get(b.id) - count.get(a.id));
-  const asked = params.get('project');
-  // 參與兩個以上專案時預設看全部專案（總工作量）；網址帶 project 時直接看那個專案
-  S.projectId = (S.projects.find((p) => p.id === asked) || {}).id ?? 'all';
+  S.applyProjects = S.allProjects;
+  // 我看得到的專案：進行中的在前面，我有角色的優先
+  const rank = (p) => (isClosed(p) ? 2 : 0) + (rolesIn(p.id).length ? 0 : 1);
+  S.projects = S.allProjects.filter((p) => isAdmin() || rolesIn(p.id).length).sort((a, b) => rank(a) - rank(b));
+  if (r.tasks) {
+    const got = new Set(r.pids);
+    S.tasks = [...S.tasks.filter((t) => !got.has(t.projectId)), ...r.tasks.map((t) => normalizeTask(t, S.rm.canon))];
+    for (const id of got) { S.loaded.add(id); (S.holders ||= {})[id] = (r.holders || {})[id] || {}; }
+  }
+  if (r.report) S.report = parseReport(r.pids[0], r.report);
+  if (r.push) S.push = { pid: r.pids[0], data: parsePush(r.push) };
+  if (r.apps) S.pending = parseApps(r.apps);
+  if (r.links) S.links = r.links.filter((l) => l && l.id).map(normalizeLink).sort((a, b) => a.order - b.order);
+}
+// 正在看的專案還沒讀過才去讀；有讀回 true
+async function ensureTasks() {
+  settleProject();
+  if (!S.projectId || (!S.stale && isLoaded())) return false;
+  const want = scopeIds();
+  applyOpen(await api.open({ v: S.view, pid: S.projectId }));
+  for (const id of want) S.loaded.add(id);
+  S.stale = false;
+  return true;
 }
 
 (async () => {
-  S.roles = await (await fetch('roles.json', { cache: 'no-cache' })).json();
-  S.rm = makeRoles(S.roles);
+  // 角色規則和 LINE 登入同時進行
+  const rolesReady = fetch('roles.json', { cache: 'no-cache' }).then((r) => r.json()).then((c) => { S.roles = c; S.rm = makeRoles(c); });
+  rolesReady.catch(() => {});
   if (IN_LIFF_HOST) {
     try {
       await liff.init({ liffId: CONFIG.liffId });
@@ -1110,9 +1199,11 @@ async function loadTasks() {
     $('#notice').textContent = `本機預覽：模擬資料（${window.MOCK_API.label}）。正式網址不會出現這段文字。`;
     $('#notice').hidden = false;
   }
-  render();
   try {
-    S.me = withAssign(await api.me());
+    const [r] = await Promise.all([api.open({ v: S.view || '', pid: S.view === 'team' ? params.get('project') || lastTeam() : '' }), rolesReady]);
+    applyOpen(r);
+    S.freshApps = !!r.apps;
+    if (S.view === 'team' && r.pids?.length === 1) S.teamPid = r.pids[0];
     S.form.name = S.me.state === 'guest' ? '' : S.me.name;
     // 沒指定畫面時：團隊成員到我的工作，製片人、副製片、導演到團隊進度，其他人到加入團隊成員
     if (!S.view) S.view = homeView();

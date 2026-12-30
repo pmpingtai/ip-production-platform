@@ -1082,7 +1082,7 @@ async function sendApply() {
     toast(S.roles.admin_only.includes(f.role) ? '已送出，等待平台管理者核准' : `已送出，等待該專案的${APPROVER_TEXT}核准`); render(); scrollTo(0, 0);
   } catch (x) {
     S.busy = false;
-    if (!handleApiError(x)) { toast(x.code === 'taken' ? '這個專案的這個角色已經有人擔任了' : '送出失敗，請再按一次'); render(); }
+    if (!handleApiError(x)) { toast(x.code === 'taken' ? '這個專案的這個角色已經有人擔任了' : x.code === 'full' ? '這個專案的人數已達上限，請聯絡平台管理者' : '送出失敗，請再按一次'); render(); }
   }
 }
 
@@ -1105,7 +1105,7 @@ async function decide(el, act) {
   } catch (x) {
     p.busy = false;
     if (handleApiError(x)) return;
-    toast(x.code === 'taken' ? `這個專案的${role}已經有人擔任了` : x.code === 'bad_target' ? '這筆申請已經被處理過，或需要平台管理者核准' : '操作失敗，請再試一次');
+    toast(x.code === 'taken' ? `這個專案的${role}已經有人擔任了` : x.code === 'bad_target' ? '這筆申請已經被處理過，或需要平台管理者核准' : x.code === 'full' ? '這個專案的人數已達上限，無法再核准，請聯絡平台管理者' : '操作失敗，請再試一次');
     if (x.code === 'bad_target') S.pending = S.pending.filter((y) => y !== p);
   }
   render();
